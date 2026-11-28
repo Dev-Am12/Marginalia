@@ -163,6 +163,21 @@ def test_parameter_caps_control_and_nfkc_are_enforced() -> None:
         )
 
 
+def test_required_params_are_enforced_and_crossref_query_is_optional() -> None:
+    mandate, contract = _context()
+    missing_stage_path = _proposal("stage_note")
+    required_result = checks.check_typed_params(
+        mandate, contract, missing_stage_path, PolicyState()
+    )
+    assert required_result is not None
+    assert required_result.rule_ids == ("M2",)
+    doi = Labeled(value="10.1234/example", origin=Origin.O2, source_id="ignored")
+    crossref_without_query = _proposal("query_crossref", {"doi": doi})
+    assert (
+        checks.check_typed_params(mandate, contract, crossref_without_query, PolicyState()) is None
+    )
+
+
 def test_enum_membership_and_integer_types_are_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     mandate, contract = _context()
     test_spec = ToolSpec(
@@ -192,11 +207,21 @@ def test_enum_membership_and_integer_types_are_checked(monkeypatch: pytest.Monke
     )
     assert checks.check_typed_params(mandate, contract, valid, PolicyState()) is None
     bad_enum = valid.model_copy(
-        update={"params": {"mode": Labeled(value="unlisted", origin=Origin.O2, source_id="parse")}}
+        update={
+            "params": {
+                "mode": Labeled(value="unlisted", origin=Origin.O2, source_id="parse"),
+                "limit": Labeled(value=4, origin=Origin.O2, source_id="parse"),
+            }
+        }
     )
     assert checks.check_typed_params(mandate, contract, bad_enum, PolicyState())
     bad_int = valid.model_copy(
-        update={"params": {"limit": Labeled(value=True, origin=Origin.O2, source_id="parse")}}
+        update={
+            "params": {
+                "mode": Labeled(value="brief", origin=Origin.O2, source_id="parse"),
+                "limit": Labeled(value=True, origin=Origin.O2, source_id="parse"),
+            }
+        }
     )
     assert checks.check_typed_params(mandate, contract, bad_int, PolicyState())
 
@@ -207,7 +232,10 @@ def test_unknown_parameter_and_changed_tool_spec_fail_closed(
     mandate, contract = _context()
     unknown_parameter = _proposal(
         "query_crossref",
-        {"unlisted": Labeled(value="anything", origin=Origin.O2, source_id="parse")},
+        {
+            "doi": Labeled(value="10.1234/example", origin=Origin.O2, source_id="parse"),
+            "unlisted": Labeled(value="anything", origin=Origin.O2, source_id="parse"),
+        },
     )
     assert checks.check_typed_params(mandate, contract, unknown_parameter, PolicyState())
     changed = ToolSpec(name="ingest_file", tool_class=ToolClass.STAGE_WRITE)

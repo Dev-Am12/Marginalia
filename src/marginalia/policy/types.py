@@ -55,6 +55,7 @@ class ParamKind(StrEnum):
 class ParamSpec(FrozenModel):
     kind: ParamKind
     max_len: int = Field(default=200, ge=0)
+    required: bool = True
     effect_target: bool = False
     enum_values: tuple[str, ...] = ()
     allowed_origins: tuple[Origin, ...] = ()
@@ -78,6 +79,7 @@ class ToolSpec(FrozenModel):
                 key: {
                     "kind": value.kind.value,
                     "max_len": value.max_len,
+                    "required": value.required,
                     "effect_target": value.effect_target,
                     "enum_values": list(value.enum_values),
                     "allowed_origins": [origin.value for origin in value.allowed_origins],

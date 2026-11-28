@@ -156,6 +156,49 @@ def check_supervisor_imports(root: Path) -> list[str]:
     return violations
 
 
+def check_tool_import_boundaries(root: Path) -> list[str]:
+    """Restrict tool imports to gateway/tests and local staging helpers."""
+    violations: list[str] = []
+    source_root = root / "src" / "marginalia"
+    for path in _python_files(source_root):
+        relative = path.relative_to(source_root)
+        in_tools = bool(relative.parts) and relative.parts[0] == "tools"
+        in_gateway = bool(relative.parts) and relative.parts[0] == "gateway"
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError) as error:
+            violations.append(f"{path.relative_to(root).as_posix()}: cannot parse: {error}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [(alias.name, 0, None) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [(node.module or "", node.level, node.lineno)]
+            else:
+                continue
+            for module, level, line_number in modules:
+                if not module.startswith("marginalia.tools"):
+                    if in_tools and level > 0 and module not in {"staging"}:
+                        violations.append(
+                            f"{path.relative_to(root).as_posix()}:{line_number}: "
+                            f"tools local import is not a staging helper: {module}"
+                        )
+                    continue
+                if in_tools:
+                    if module == "marginalia.tools.staging":
+                        continue
+                    violations.append(
+                        f"{path.relative_to(root).as_posix()}:{line_number}: "
+                        f"tools import other tool module {module}"
+                    )
+                elif not in_gateway:
+                    violations.append(
+                        f"{path.relative_to(root).as_posix()}:{line_number}: "
+                        f"only gateway may import tools: {module}"
+                    )
+    return violations
+
+
 def check_global_safety(root: Path) -> list[str]:
     """Check all package sources for forbidden constructs and subprocess imports."""
     violations: list[str] = []
@@ -248,6 +291,32 @@ def test_policy_checker_rejects_non_parse_urllib_and_allows_collections_abc(
     violations = check_policy_imports(tmp_path)
     assert any("disallowed import urllib.request" in error for error in violations)
     assert not any("collections.abc" in error for error in violations)
+
+
+def test_policy_cannot_import_gateway_or_tools(tmp_path: Path) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/policy/bad.py",
+        "import marginalia.gateway.gateway\nimport marginalia.tools.staging\n",
+    )
+    violations = check_policy_imports(tmp_path)
+    assert any("disallowed import marginalia.gateway.gateway" in error for error in violations)
+    assert any("disallowed import marginalia.tools.staging" in error for error in violations)
+
+
+def test_tool_import_boundaries_allow_gateway_and_test_imports_but_reject_others(
+    tmp_path: Path,
+) -> None:
+    _write_module(tmp_path, "src/marginalia/gateway/g.py", "from marginalia.tools import dummy\n")
+    _write_module(tmp_path, "src/marginalia/other.py", "import marginalia.tools.dummy\n")
+    _write_module(tmp_path, "src/marginalia/tools/a.py", "from marginalia.tools import dummy\n")
+    _write_module(tmp_path, "src/marginalia/tools/b.py", "from .staging import helper\n")
+    _write_module(tmp_path, "tests/test_fake.py", "import marginalia.tools.dummy\n")
+    violations = check_tool_import_boundaries(tmp_path)
+    assert any("only gateway may import tools" in error for error in violations)
+    assert any("tools import other tool module" in error for error in violations)
+    assert not any("gateway/g.py" in error for error in violations)
+    assert not any("tools/b.py" in error for error in violations)
 
 
 def test_policy_checker_allows_one_level_relative_import_only(tmp_path: Path) -> None:
@@ -349,6 +418,7 @@ def test_real_repository_passes_every_boundary_checker() -> None:
         check_policy_imports(repository_root)
         + check_audit_chain_imports(repository_root)
         + check_supervisor_imports(repository_root)
+        + check_tool_import_boundaries(repository_root)
         + check_global_safety(repository_root)
     )
     assert violations == []

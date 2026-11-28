@@ -1,0 +1,1 @@
+"""Gateway-invoked tool implementations."""

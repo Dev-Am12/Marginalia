@@ -86,6 +86,9 @@ def check_typed_params(
     tool = get_tool(proposal.tool)
     if tool is None:
         return None
+    for name, spec in tool.params.items():
+        if spec.required and name not in proposal.params:
+            return _deny("M2", "required parameter is missing")
     for name, labeled in proposal.params.items():
         spec = tool.params.get(name)
         if spec is None:

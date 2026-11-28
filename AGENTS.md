@@ -64,6 +64,7 @@ Security-critical set: `policy/`, `gateway/`, `audit/`, `supervisor/`, `control/
 - Any change in this set must be listed in your report under **SECURITY-CRITICAL CHANGES**, with the invariant it relates to (INV-1..13) and the test that covers it.
 - Forbidden patterns everywhere: `eval`, `exec`, `pickle`/`marshal` on untrusted data, `shell=True`, `os.system`, `subprocess` outside the approved modules, bare `except:`, `except Exception: pass`, swallowing `CancelledError`, `os.getppid()` for liveness, cross-thread `task.cancel()`, `innerHTML` with untrusted text, secrets in logs, network calls outside the tools and LLM client, free text from documents placed into URLs or paths.
 - Test hooks exist only through the mandate's `testing.*` settings and must be logged in `RUN_START`.
+- scripts/probe_*.py are user-run development probes that may call the network; agents write them but never run them.
 
 ## 8. Tests, honesty and reporting
 

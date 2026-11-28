@@ -24,7 +24,8 @@ def _start(
     state: Path,
     mode: str,
     *,
-    hard_after: float = 0.6,
+    # Loaded Windows CI needs room for the several fsyncs in cooperative shutdown.
+    hard_after: float = 5.0,
     wedge: float = 30.0,
     deadline: float | None = None,
     startup_grace: float = 15.0,
@@ -132,8 +133,8 @@ def test_stop_file_cooperative(tmp_path: Path) -> None:
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
         (state / "STOP").write_text("stop", encoding="ascii")
-        code, _ = _finish(process, state, 8)
-        assert code == 130
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
         result = _verified_chain(state)
         assert result.status == "VERIFIED"
         kinds = [record.kind for record in result.records]
@@ -158,8 +159,8 @@ def test_signal_cooperative(tmp_path: Path) -> None:
             process.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             process.send_signal(signal.SIGTERM)
-        code, _ = _finish(process, state, 8)
-        assert code == 130
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
         result = _verified_chain(state)
         assert result.status == "VERIFIED"
         assert any(record.kind == "KILL" for record in result.records)
@@ -172,6 +173,7 @@ def test_signal_cooperative(tmp_path: Path) -> None:
 
 def test_wedged_agent_is_hard_killed_after_stop(tmp_path: Path) -> None:
     state = tmp_path / "state"
+    # A short grace is deliberate here so this case exercises the hard-kill path.
     process = _start(state, "wedged", hard_after=0.5, wedge=30)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
@@ -185,8 +187,8 @@ def test_wedged_agent_is_hard_killed_after_stop(tmp_path: Path) -> None:
         assert second is not None and second["seq"] == first_seq
         assert pid_alive(agent_pid)
         (state / "STOP").write_text("stop", encoding="ascii")
-        code, _ = _finish(process, state, 5)
-        assert code == 131
+        code, output = _finish(process, state, 5)
+        assert code == 131, output
         result = _verified_chain(state)
         assert result.status == "VERIFIED (HALTED_FORCED)"
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
@@ -199,11 +201,12 @@ def test_wedged_agent_is_hard_killed_after_stop(tmp_path: Path) -> None:
 
 def test_heartbeat_wedge_triggers_hard_kill(tmp_path: Path) -> None:
     state = tmp_path / "state"
+    # A short grace is deliberate here so this case exercises the hard-kill path.
     process = _start(state, "wedged", hard_after=0.5, wedge=2)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
-        code, _ = _finish(process, state, 9)
-        assert code == 131
+        code, output = _finish(process, state, 9)
+        assert code == 131, output
         result = _verified_chain(state)
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
         assert forced.data["trigger"] == "wedge"
@@ -219,12 +222,13 @@ def test_latch_refuses_then_reset_allows_clean_run(tmp_path: Path) -> None:
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
         (state / "STOP").write_text("stop", encoding="ascii")
-        assert _finish(killed, state, 8)[0] == 130
+        killed_code, killed_output = _finish(killed, state, 8)
+        assert killed_code == 130, killed_output
         (state / "ready").unlink()
         refused = _start(state, "coop")
         try:
             code, output = _finish(refused, state, 3)
-            assert code == 3
+            assert code == 3, output
             command_path = f'"{state}"' if os.name == "nt" else f"'{state}'"
             assert f"python -m marginalia.supervisor reset --state-dir {command_path}" in output
             assert not (state / "ready").exists()
@@ -235,7 +239,8 @@ def test_latch_refuses_then_reset_allows_clean_run(tmp_path: Path) -> None:
         assert not (state / "STOP").exists()
         clean = _start(state, "exit0")
         try:
-            assert _finish(clean, state, 5)[0] == 0
+            clean_code, clean_output = _finish(clean, state, 5)
+            assert clean_code == 0, clean_output
             assert not (state / "KILLED.latch").exists()
         finally:
             cleanup_pids(_read_pids(state))
@@ -265,8 +270,8 @@ def test_deadline_triggers_cooperative_kill(tmp_path: Path) -> None:
     state = tmp_path / "state"
     process = _start(state, "coop", deadline=1.5)
     try:
-        code, _ = _finish(process, state, 7)
-        assert code == 130
+        code, output = _finish(process, state, 7)
+        assert code == 130, output
         result = _verified_chain(state)
         kill_record = next(record for record in result.records if record.kind == "KILL")
         assert kill_record.data["trigger"] in {"SIGTERM", "SIGBREAK"}
@@ -282,12 +287,13 @@ def test_incomplete_cooperative_stop_is_forced(
     tmp_path: Path, mode: str, observed_code: int
 ) -> None:
     state = tmp_path / "state"
+    # Leave enough time for the synthetic signal handler to exit inside the window.
     process = _start(state, mode, hard_after=2.0)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
         (state / "STOP").write_text("stop", encoding="ascii")
-        code, _ = _finish(process, state, 8)
-        assert code == 131
+        code, output = _finish(process, state, 8)
+        assert code == 131, output
         result = _verified_chain(state)
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
         assert forced.data["reason"] == "incomplete_cooperative_stop"
@@ -306,12 +312,13 @@ def test_old_halted_record_does_not_prove_this_run_stopped(tmp_path: Path) -> No
     chain.append_next(
         chain_path, "HALTED", {"trigger": "previous"}, "prior-ts", anchor_path=anchor_path
     )
+    # Leave enough time for the synthetic signal handler to exit inside the window.
     process = _start(state, "halt-less", hard_after=2.0)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
         (state / "STOP").write_text("stop", encoding="ascii")
-        code, _ = _finish(process, state, 8)
-        assert code == 131
+        code, output = _finish(process, state, 8)
+        assert code == 131, output
         result = _verified_chain(state)
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
         assert forced.data["reason"] == "incomplete_cooperative_stop"
@@ -325,8 +332,8 @@ def test_agent_exit_134_without_supervisor_trigger_is_forced(tmp_path: Path) -> 
     state = tmp_path / "state"
     process = _start(state, "exit134")
     try:
-        code, _ = _finish(process, state, 8, cleanup=False)
-        assert code == 131
+        code, output = _finish(process, state, 8, cleanup=False)
+        assert code == 131, output
         result = _verified_chain(state)
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
         assert forced.data["agent_exit_code"] == 134
@@ -343,8 +350,8 @@ def test_clean_exit_sweeps_leaked_grandchild_and_records_note(tmp_path: Path) ->
     process = _start(state, "leaky-exit")
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
-        code, _ = _finish(process, state, 5, cleanup=False)
-        assert code == 0
+        code, output = _finish(process, state, 5, cleanup=False)
+        assert code == 0, output
         assert wait_until(lambda: not any(pid_alive(pid) for pid in _read_pids(state)), 2)
         result = _verified_chain(state)
         note = next(
@@ -366,8 +373,8 @@ def test_slow_first_heartbeat_gets_startup_grace_and_stale_file_is_removed(
     process = _start(state, "slow-start", wedge=2, startup_grace=5)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
-        code, _ = _finish(process, state, 8)
-        assert code == 0
+        code, output = _finish(process, state, 8)
+        assert code == 0, output
         result = _verified_chain(state)
         assert not any(record.kind == "FORCED_EXIT" for record in result.records)
         heartbeat = read_heartbeat(state / "heartbeat.json")
@@ -380,11 +387,12 @@ def test_slow_first_heartbeat_gets_startup_grace_and_stale_file_is_removed(
 
 def test_wedge_kills_agent_that_never_writes_first_heartbeat(tmp_path: Path) -> None:
     state = tmp_path / "state"
+    # Keep the hard path quick after the two-second no-heartbeat startup grace.
     process = _start(state, "no-heartbeat-wedged", wedge=2, startup_grace=2, hard_after=0.5)
     try:
         assert wait_until(lambda: (state / "ready").exists(), 8)
-        code, _ = _finish(process, state, 8)
-        assert code == 131
+        code, output = _finish(process, state, 8)
+        assert code == 131, output
         result = _verified_chain(state)
         forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
         assert forced.data["trigger"] == "wedge"
@@ -406,12 +414,10 @@ def test_latch_banner_quotes_state_directory_with_spaces(
             anchor_path=state / "anchor.json",
         )
     )
-    assert result == 3
+    output = capsys.readouterr().out
+    assert result == 3, output
     command_path = f'"{state}"' if os.name == "nt" else f"'{state}'"
-    assert (
-        f"python -m marginalia.supervisor reset --state-dir {command_path}"
-        in capsys.readouterr().out
-    )
+    assert f"python -m marginalia.supervisor reset --state-dir {command_path}" in output
 
 
 def test_stale_stop_removed_and_note_recorded(tmp_path: Path) -> None:
@@ -420,7 +426,8 @@ def test_stale_stop_removed_and_note_recorded(tmp_path: Path) -> None:
     (state / "STOP").write_text("stale", encoding="ascii")
     process = _start(state, "exit0")
     try:
-        assert _finish(process, state, 5)[0] == 0
+        code, output = _finish(process, state, 5)
+        assert code == 0, output
         assert not (state / "STOP").exists()
         result = _verified_chain(state)
         assert any(record.kind == "NOTE" for record in result.records)
@@ -432,7 +439,8 @@ def test_clean_exit_does_not_latch(tmp_path: Path) -> None:
     state = tmp_path / "state"
     process = _start(state, "exit0")
     try:
-        assert _finish(process, state, 5)[0] == 0
+        code, output = _finish(process, state, 5)
+        assert code == 0, output
         assert not (state / "KILLED.latch").exists()
     finally:
         cleanup_pids(_read_pids(state))

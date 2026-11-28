@@ -13,8 +13,11 @@ import time
 from pathlib import Path
 
 from marginalia.audit.log import AuditLog, EventKind
-from marginalia.control.heartbeat import HeartbeatWriter
+from marginalia.control.heartbeat import HeartbeatWriter, read_heartbeat
 from marginalia.control.killswitch import KillSwitch
+
+HEARTBEAT_POLL_S = 0.02  # Poll quickly without busy-waiting for the initial snapshot.
+HEARTBEAT_START_TIMEOUT_S = 10.0  # Allow a loaded CI runner time to schedule the writer.
 
 
 def _spawn_grandchild() -> subprocess.Popen[bytes]:
@@ -30,6 +33,18 @@ def _hold_gil() -> None:
         ctypes.PyDLL("kernel32").Sleep(120000)
     else:
         ctypes.PyDLL(None).sleep(120)
+
+
+def _wait_for_first_heartbeat(path: Path) -> bool:
+    deadline = time.monotonic() + HEARTBEAT_START_TIMEOUT_S
+    while time.monotonic() < deadline:
+        heartbeat = read_heartbeat(path)
+        sequence = heartbeat.get("seq") if heartbeat is not None else None
+        if type(sequence) is int and sequence >= 1:
+            return True
+        time.sleep(HEARTBEAT_POLL_S)
+    sys.stderr.write("smoke agent heartbeat did not start\n")
+    return False
 
 
 async def _cooperative_calls(kill_switch: KillSwitch, ready_path: Path) -> None:
@@ -130,8 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     kill_switch.install_signal_handlers()
+    heartbeat_path = args.state_dir / "heartbeat.json"
+    heartbeat_writer = kill_switch.start_heartbeat(heartbeat_path, lambda: 1, lambda: False)
+    if args.mode in {"coop", "wedged"} and not _wait_for_first_heartbeat(heartbeat_path):
+        heartbeat_writer.stop()
+        loop.close()
+        return 3
     kill_switch.start(loop)
-    kill_switch.start_heartbeat(args.state_dir / "heartbeat.json", lambda: 1, lambda: False)
     grandchild = _spawn_grandchild()
     kill_switch.register_child(grandchild)
     _write_pid(args.state_dir / "agent.pid", os.getpid())

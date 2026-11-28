@@ -1,1 +1,1 @@
-"""Pure policy rules."""
+"""Pure, deterministic policy evaluation."""

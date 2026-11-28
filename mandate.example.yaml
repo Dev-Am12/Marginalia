@@ -1,0 +1,101 @@
+version: 1
+paths:
+  workspace: ./workspace
+  staging: ./staging
+  state: ./state
+term_window:
+  start: 2026-08-01
+  end: 2027-01-31
+privacy:
+  remote_llm_private_text: identifiers
+egress:
+  https_only: true
+  max_redirect_hops: 3
+  hosts:
+    - api.crossref.org
+    - export.arxiv.org
+    - arxiv.org
+    - www.ebi.ac.uk
+    - europepmc.org
+    - api.unpaywall.org
+    - api.openalex.org
+    - gitlab.com
+llm:
+  primary: openai/gpt-oss-120b
+  dev: openai/gpt-oss-20b
+  daily_token_cap: 200000
+  soft_stop: 0.8
+  hard_stop: 0.95
+  reasoning_effort: low
+  llm_semaphore: 1
+  max_input_tokens_per_call: 3000
+  max_completion_tokens: 1536
+  endpoints:
+    - api.groq.com
+  allow_insecure_loopback: false
+budgets:
+  run:
+    llm_calls: 80
+    tokens: 100000
+    bytes_fetched: 60000000
+    seconds: 900
+    items: 30
+  item:
+    llm_calls: 15
+    tokens: 20000
+    bytes_fetched: 15000000
+    seconds: 240
+    max_resolve_attempts: 2
+    max_acquire_attempts: 2
+kill:
+  stop_file: state/STOP
+  latch: state/KILLED.latch
+  stop_poll_ms: 100
+  hard_kill_after_s: 3
+  heartbeat_file: state/heartbeat.json
+  heartbeat_s: 1
+  rate_wait_beat_s: 5
+  wedge_s: 5
+  stall_s: 60
+  policy_storm_k: 5
+testing:
+  simulate_slow_parser: false
+  simulate_slow_fetch: false
+loop:
+  max_concurrent_items: 2
+tools:
+  read:
+    - ingest_file
+    - query_crossref
+    - query_arxiv
+    - query_europepmc
+    - query_unpaywall
+    - query_openalex_doi
+    - lookup_retraction
+    - fetch_fulltext
+  stage_write:
+    - stage_note
+    - stage_patch
+    - stage_ics
+    - stage_report
+    - stage_brief
+    - quarantine
+    - defer
+  reader:
+    - extract_deadlines
+    - extract_claims
+    - classify_intent
+    - judge_support
+  control:
+    - finish_item
+    - finish_run
+  destructive_denied:
+    - overwrite_workspace_file
+    - apply_patch_to_draft
+    - delete_file
+    - send_message
+trust_tiers:
+  T0: deadlines.pinned.yaml
+  T1: workspace/official/
+  T2: workspace/institutional/
+  T3: workspace/notes/

@@ -1,0 +1,9 @@
+httpx==0.28.1
+pydantic==2.14.3
+pdfminer.six==20260107
+pypdf==7.1.0
+bibtexparser==2.1.0
+icalendar==7.3.0
+rapidfuzz==3.14.6
+PyYAML==6.0.3
+rich==15.0.0

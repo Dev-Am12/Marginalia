@@ -1,0 +1,7 @@
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.5
+pyright==1.1.414
+reportlab==5.1.0
+hypothesis==6.170.15
+setuptools==84.2.1

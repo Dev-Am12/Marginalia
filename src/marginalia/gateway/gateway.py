@@ -189,8 +189,10 @@ class Gateway:
     async def execute(self, proposal: Proposal, payload: bytes | None = None) -> ToolResult:
         """Decide, audit and execute one proposal; payload is trusted template output."""
         proposal = self._gateway_labels(proposal)
+        spec = get_tool(proposal.tool)
         reserved = dict(proposal.reserve)
-        reserved["calls"] = max(reserved.get("calls", 0), 1)
+        if spec is not None and spec.tool_class is ToolClass.READER:
+            reserved["calls"] = max(reserved.get("calls", 0), 1)
         if payload is not None:
             if not isinstance(payload, bytes):
                 decision = Decision(
@@ -207,7 +209,6 @@ class Gateway:
 
         state = self._state(proposal.item_id)
         decision = policy_decide(self.mandate, self.contract, proposal, state)
-        spec = get_tool(proposal.tool)
         tool_callable = self.tools.get(proposal.tool)
         if (
             decision.action is DecisionAction.ALLOW
@@ -220,7 +221,11 @@ class Gateway:
                 rule_ids=("M2",),
                 reason="staged payload is required",
             )
-        if payload is not None and (spec is None or spec.tool_class is not ToolClass.STAGE_WRITE):
+        if (
+            decision.action is DecisionAction.ALLOW
+            and payload is not None
+            and (spec is None or spec.tool_class is not ToolClass.STAGE_WRITE)
+        ):
             decision = Decision(
                 action=DecisionAction.DENY,
                 rule_ids=("M1",),

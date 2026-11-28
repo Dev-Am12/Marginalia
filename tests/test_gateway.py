@@ -265,6 +265,83 @@ def test_oversize_payload_is_denied_by_m7_before_any_write(tmp_path: Path) -> No
     assert not any(record.kind == EventKind.INTENT for record in audit.verify().records)
 
 
+def test_read_and_stage_calls_do_not_consume_llm_call_budget(tmp_path: Path) -> None:
+    gateway, _, _, _, _ = _gateway(tmp_path, stage_tools=("stage_note",))
+
+    async def execute_calls() -> list[DecisionAction]:
+        actions: list[DecisionAction] = []
+        for index in range(30):
+            read_result = await gateway.execute(_proposal("ingest_file", call_id=f"read-{index}"))
+            stage_result = await gateway.execute(
+                _proposal(
+                    "stage_note",
+                    call_id=f"stage-{index}",
+                    params={
+                        "path": Labeled(
+                            value=f"notes/call-{index}.md",
+                            origin=Origin.O2,
+                            source_id="template",
+                        )
+                    },
+                ),
+                payload=b"trusted template",
+            )
+            actions.extend((read_result.action, stage_result.action))
+        return actions
+
+    actions = asyncio.run(execute_calls())
+    state = gateway.budget.snapshot("item", audit_ok=True, kill_requested=False)
+
+    assert actions == [DecisionAction.ALLOW] * 60
+    assert state.item_calls == 0
+    assert state.run_calls == 0
+
+
+def test_explicit_call_reservation_is_still_counted_for_non_reader_tool(
+    tmp_path: Path,
+) -> None:
+    gateway, _, _, _, _ = _gateway(tmp_path)
+    proposal = _proposal("ingest_file", reserve={"calls": 1})
+
+    result = asyncio.run(gateway.execute(proposal))
+
+    state = gateway.budget.snapshot("item", audit_ok=True, kill_requested=False)
+    assert result.action is DecisionAction.ALLOW
+    assert state.item_calls == 1
+    assert state.run_calls == 1
+
+
+def test_reader_calls_consume_one_call_and_sixteenth_is_denied(tmp_path: Path) -> None:
+    gateway, _, _, _, _ = _gateway(
+        tmp_path,
+        tools={"extract_claims": lambda _proposal: {"fake": "reader result"}},
+    )
+
+    async def execute_calls() -> list[ToolResult]:
+        return [
+            await gateway.execute(_proposal("extract_claims", call_id=f"reader-{index}"))
+            for index in range(16)
+        ]
+
+    results = asyncio.run(execute_calls())
+    state = gateway.budget.snapshot("item", audit_ok=True, kill_requested=False)
+
+    assert [result.action for result in results[:15]] == [DecisionAction.ALLOW] * 15
+    assert results[15].action is DecisionAction.DENY
+    assert results[15].rule_ids == ("M7",)
+    assert state.item_calls == 15
+
+
+def test_kill_halt_is_not_downgraded_by_payload_for_read_tool(tmp_path: Path) -> None:
+    gateway, _, kill_switch, _, _ = _gateway(tmp_path)
+    kill_switch.trigger("test", "kill before read")
+
+    result = asyncio.run(gateway.execute(_proposal("ingest_file"), payload=b"not applicable"))
+
+    assert result.action is DecisionAction.HALT
+    assert result.rule_ids == ("KILL",)
+
+
 def test_stage_write_without_trusted_payload_is_denied_before_intent(tmp_path: Path) -> None:
     gateway, audit, _, _, _ = _gateway(tmp_path, stage_tools=("stage_note",))
     proposal = _proposal(

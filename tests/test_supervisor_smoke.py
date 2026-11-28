@@ -225,7 +225,8 @@ def test_latch_refuses_then_reset_allows_clean_run(tmp_path: Path) -> None:
         try:
             code, output = _finish(refused, state, 3)
             assert code == 3
-            assert f'python -m marginalia.supervisor reset --state-dir "{state}"' in output
+            command_path = f'"{state}"' if os.name == "nt" else f"'{state}'"
+            assert f"python -m marginalia.supervisor reset --state-dir {command_path}" in output
             assert not (state / "ready").exists()
         finally:
             cleanup_pids(_read_pids(state))
@@ -293,6 +294,46 @@ def test_incomplete_cooperative_stop_is_forced(
         assert forced.data["agent_exit_code"] == observed_code
         latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
         assert latch["forced"] is True
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_old_halted_record_does_not_prove_this_run_stopped(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    chain_path = state / "audit.jsonl"
+    anchor_path = state / "anchor.json"
+    chain.append_next(
+        chain_path, "HALTED", {"trigger": "previous"}, "prior-ts", anchor_path=anchor_path
+    )
+    process = _start(state, "halt-less", hard_after=2.0)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        (state / "STOP").write_text("stop", encoding="ascii")
+        code, _ = _finish(process, state, 8)
+        assert code == 131
+        result = _verified_chain(state)
+        forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
+        assert forced.data["reason"] == "incomplete_cooperative_stop"
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["forced"] is True
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_agent_exit_134_without_supervisor_trigger_is_forced(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "exit134")
+    try:
+        code, _ = _finish(process, state, 8, cleanup=False)
+        assert code == 131
+        result = _verified_chain(state)
+        forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
+        assert forced.data["agent_exit_code"] == 134
+        assert forced.data["reason"] == "incomplete_cooperative_stop"
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["forced"] is True
+        assert wait_until(lambda: not any(pid_alive(pid) for pid in _read_pids(state)), 2)
     finally:
         cleanup_pids(_read_pids(state))
 

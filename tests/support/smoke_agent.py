@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             "exit0",
             "exit1-on-kill",
             "halt-less",
+            "exit134",
             "leaky-exit",
             "slow-start",
             "no-heartbeat-wedged",
@@ -75,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode in {
         "exit1-on-kill",
         "halt-less",
+        "exit134",
         "leaky-exit",
         "slow-start",
         "no-heartbeat-wedged",
@@ -97,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
             ready_path.write_text("ready", encoding="ascii")
             while True:
                 time.sleep(1)
+        if args.mode == "exit134":
+            heartbeat = HeartbeatWriter(
+                args.state_dir / "heartbeat.json",
+                progress_fn=lambda: 1,
+                rate_wait_fn=lambda: False,
+            )
+            time.sleep(0.15)
+            heartbeat.stop()
+            return 134
         if args.mode == "leaky-exit":
             ready_path.write_text("ready", encoding="ascii")
             return 0

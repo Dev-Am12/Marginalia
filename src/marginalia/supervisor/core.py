@@ -255,12 +255,24 @@ def _hard_exit_record(
         _atomic_json(config.state_dir / "FORCED_EXIT.json", payload)
 
 
-def _has_verified_halted(config: SupervisorConfig) -> bool:
+def _chain_length(config: SupervisorConfig) -> int:
+    if not config.chain_path.exists():
+        return 0
     try:
         result = chain.verify(config.chain_path, anchor_path=config.anchor_path)
-    except (OSError, ValueError):
+    except Exception:
+        return 0
+    return max((record.seq for record in result.records), default=0)
+
+
+def _has_verified_halted(config: SupervisorConfig, after_seq: int) -> bool:
+    try:
+        result = chain.verify(config.chain_path, anchor_path=config.anchor_path)
+    except Exception:
         return False
-    return result.ok and any(record.kind == "HALTED" for record in result.records)
+    return result.ok and any(
+        record.kind == "HALTED" and record.seq > after_seq for record in result.records
+    )
 
 
 def _loop_trigger(
@@ -334,17 +346,19 @@ def run(config: SupervisorConfig) -> int:
     leftovers: bool | None = None
     fallback = False
     exit_code = 2
+    chain_length_before_run = 0
     try:
         old_handlers, signal_requested = _install_signal_handlers()
+        chain_length_before_run = _chain_length(config)
         process, job = _spawn(config)
         started_at = time.monotonic()
         try:
             event = _loop_trigger(config, process, signal_requested, started_at)
             if event is None:
                 exit_code = int(process.wait())
-                if exit_code == 130:
+                if exit_code in {130, 134}:
                     trigger = "agent_initiated"
-                    reason = "agent returned cooperative kill code"
+                    reason = "agent returned kill-related exit code"
                     trigger_at = time.monotonic()
                 else:
                     leftovers, fallback = _kill_tree(process, job)
@@ -399,7 +413,7 @@ def run(config: SupervisorConfig) -> int:
             if trigger is None:
                 trigger = "agent_initiated"
                 trigger_at = time.monotonic()
-            if exit_code != 130 or not _has_verified_halted(config):
+            if exit_code != 130 or not _has_verified_halted(config, chain_length_before_run):
                 _hard_exit_record(
                     config,
                     trigger=trigger,

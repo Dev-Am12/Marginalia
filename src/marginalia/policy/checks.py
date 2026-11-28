@@ -26,6 +26,7 @@ _DOI = re.compile(r"10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.IGNORECASE)
 _ARXIV_NEW = re.compile(r"\d{4}\.\d{4,5}(?:v\d+)?")
 _ARXIV_OLD = re.compile(r"[a-z-]+/\d{7}(?:v\d+)?", re.IGNORECASE)
 _PMCID = re.compile(r"PMC\d+", re.IGNORECASE)
+_INGEST_EXTENSIONS = (".txt", ".md", ".vtt", ".csv", ".json", ".html", ".htm", ".eml")
 _RESOURCE_FIELDS = {
     "calls": "llm_calls",
     "llm_calls": "llm_calls",
@@ -110,7 +111,12 @@ def check_typed_params(
         elif spec.kind in {ParamKind.DOI, ParamKind.ARXIV_ID, ParamKind.PMCID}:
             if not isinstance(value, str) or not _identifier_matches(spec.kind, value):
                 return _deny("M2", "identifier grammar mismatch")
-        elif spec.kind in {ParamKind.RELPATH, ParamKind.QUERY_TEXT, ParamKind.TEXT}:
+        elif spec.kind in {
+            ParamKind.RELPATH,
+            ParamKind.WORKSPACE_PATH,
+            ParamKind.QUERY_TEXT,
+            ParamKind.TEXT,
+        }:
             if not isinstance(value, str):
                 return _deny("M2", "text parameter required")
             if spec.kind is ParamKind.QUERY_TEXT and len(value) > 200:
@@ -184,6 +190,11 @@ def check_path(
                 labeled.value, tool.subdir, tool.extensions
             ):
                 return _deny("M4", "invalid staging path")
+        elif spec is not None and spec.kind is ParamKind.WORKSPACE_PATH:
+            if not isinstance(labeled.value, str) or not _valid_relative_path(
+                labeled.value, None, _INGEST_EXTENSIONS
+            ):
+                return _deny("M4", "invalid workspace path")
     return None
 
 

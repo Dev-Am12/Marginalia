@@ -1,0 +1,8 @@
+CS 410: Reliable Study Systems (Official Course Syllabus)
+Term: Fall 2026
+
+Assessment Schedule and Weights:
+- Problem Set 1: due 2026-10-02, weight 15%
+- Midterm Exam: due 2026-10-16, weight 35%
+- Research Audit Report: due 2026-11-20, weight 20%
+- Final Exam: due 2026-12-11, weight 30%

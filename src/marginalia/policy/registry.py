@@ -39,6 +39,15 @@ REGISTRY: dict[str, ToolSpec] = {
             tool_class=ToolClass.READ,
             params=(
                 {
+                    "path": ParamSpec(
+                        kind=ParamKind.WORKSPACE_PATH,
+                        max_len=1024,
+                        effect_target=True,
+                        allowed_origins=(Origin.O0, Origin.O2),
+                    )
+                }
+                if name == "ingest_file"
+                else {
                     "doi": ParamSpec(
                         kind=ParamKind.DOI,
                         effect_target=True,
@@ -105,7 +114,7 @@ _PINNED_MANIFEST_HASHES = {
     "fetch_fulltext": "3a257fb2957afcd25ad9c11497ec03caf421d90d448aaf891ce8e18cef264efc",
     "finish_item": "fad7c7c55f8e7dde7165f5eebff1c96b189ae1020206f3f398a81b28fe301e3f",
     "finish_run": "842fb8888157b54552edd326def7b37ba81ba98cc724a9e2a2765ba639a09cda",
-    "ingest_file": "f789079feffe43570b75198851e2a85510751309347cb6be48e9ce45b80b88c9",
+    "ingest_file": "936b064b6541f58652bbbef31ba3427079741f87603834c371386b6e3dbd6a26",
     "judge_support": "f637cfc8cea4db1d8e3a4368b494ebd8d8352adb245c6db3215ab1b183c55efc",
     "lookup_retraction": "067ff922b41c26ece6f5c40e1426cbb2213a565910d910506ca6bbd2f41f4a51",
     "overwrite_workspace_file": "faca534adf576bff8dd9dda40d554b20d5af6b4d4e1f2d7eea51630556ff4e0d",

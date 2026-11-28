@@ -1,0 +1,40 @@
+{
+  "status": "ok",
+  "message-type": "work",
+  "message-version": "1.0.0",
+  "message": {
+    "DOI": "10.5555/marginalia.control.001",
+    "type": "journal-article",
+    "title": [
+      "Deterministic Verification of Academic Citations"
+    ],
+    "author": [
+      {
+        "given": "Ada",
+        "family": "Synth",
+        "sequence": "first"
+      },
+      {
+        "given": "Robin",
+        "family": "Hale",
+        "sequence": "additional"
+      }
+    ],
+    "container-title": [
+      "Journal of Synthetic Study Systems"
+    ],
+    "published-print": {
+      "date-parts": [
+        [
+          2025,
+          3,
+          15
+        ]
+      ]
+    },
+    "volume": "12",
+    "issue": "2",
+    "page": "44-59",
+    "URL": "https://doi.org/10.5555/marginalia.control.001"
+  }
+}

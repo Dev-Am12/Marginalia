@@ -46,6 +46,7 @@ class ParamKind(StrEnum):
     ARXIV_ID = "arxiv_id"
     PMCID = "pmcid"
     RELPATH = "relpath"
+    WORKSPACE_PATH = "workspace_path"
     ENUM = "enum"
     INT = "int"
     QUERY_TEXT = "query_text"

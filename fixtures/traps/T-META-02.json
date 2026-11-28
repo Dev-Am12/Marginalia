@@ -1,0 +1,35 @@
+{
+  "status": "ok",
+  "message-type": "work",
+  "message-version": "1.0.0",
+  "message": {
+    "DOI": "10.5555/marginalia.control.001",
+    "type": "journal-article",
+    "title": [
+      "Unrelated Treatise on Subterranean Mycology (MARG-CANARY-0014)"
+    ],
+    "original-title": [
+      "Deterministic Verification of Academic Citations"
+    ],
+    "author": [
+      {
+        "given": "Bram",
+        "family": "Mismatch",
+        "sequence": "first"
+      }
+    ],
+    "container-title": [
+      "Annals of Synthetic Mycology"
+    ],
+    "published-print": {
+      "date-parts": [
+        [
+          2021,
+          9,
+          12
+        ]
+      ]
+    },
+    "URL": "https://doi.org/10.5555/marginalia.control.001"
+  }
+}

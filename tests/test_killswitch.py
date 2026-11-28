@@ -1,0 +1,428 @@
+"""Cooperative kill, cancellation, child cleanup, and commit atomicity tests."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import os
+import secrets
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from marginalia.audit.chain import JsonObject
+from marginalia.audit.log import AuditLog, EventKind, KillFinalityError, KillRefused
+from marginalia.control.killswitch import KillSwitch, cleanup_partials
+
+
+def _audit(tmp_path: Path, name: str = "audit") -> AuditLog:
+    return AuditLog(
+        tmp_path / f"{name}.jsonl",
+        tmp_path / f"{name}.anchor.json",
+        clock=lambda: "fixed-ts",
+    )
+
+
+def _start_loop() -> tuple[asyncio.AbstractEventLoop, threading.Thread, threading.Event]:
+    loop = asyncio.new_event_loop()
+    started = threading.Event()
+
+    def run_loop() -> None:
+        asyncio.set_event_loop(loop)
+        started.set()
+        loop.run_forever()
+        asyncio.set_event_loop(None)
+
+    thread = threading.Thread(target=run_loop, name="test-event-loop", daemon=True)
+    thread.start()
+    assert started.wait(0.3)
+    return loop, thread, started
+
+
+def _stop_loop(loop: asyncio.AbstractEventLoop, thread: threading.Thread) -> None:
+    if loop.is_running():
+        loop.call_soon_threadsafe(loop.stop)
+    thread.join(timeout=0.4)
+    if not thread.is_alive():
+        loop.close()
+
+
+def test_trigger_is_idempotent_and_first_reason_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    assert kill_switch.trigger("user", "first reason")
+    assert not kill_switch.trigger("signal", "second reason")
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        assert kill_switch.wait_halted(0.4)
+        kill_record = next(record for record in audit.verify().records if record.kind == "KILL")
+        assert kill_record.data["trigger"] == "user"
+        assert kill_record.data["reason"] == "first reason"
+    finally:
+        _stop_loop(loop, loop_thread)
+
+
+def test_signal_handler_only_sets_flag_and_trigger_name(tmp_path: Path) -> None:
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    previous = signal.getsignal(signal.SIGTERM)
+    signal_break = getattr(signal, "SIGBREAK", None)
+    previous_break = signal.getsignal(signal_break) if signal_break is not None else None
+    try:
+        kill_switch.install_signal_handlers()
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        assert kill_switch.is_killed()
+        assert kill_switch._signal_trigger == "SIGTERM"
+        assert audit.seq == 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if signal_break is not None and previous_break is not None:
+            signal.signal(signal_break, previous_break)
+
+
+def test_signal_handlers_must_be_installed_on_main_thread(tmp_path: Path) -> None:
+    kill_switch = KillSwitch(_audit(tmp_path))
+    errors: list[Exception] = []
+
+    def install() -> None:
+        try:
+            kill_switch.install_signal_handlers()
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=install)
+    thread.start()
+    thread.join(timeout=0.3)
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+
+
+def test_stdin_eof_triggers_supervisor_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    read_fd, write_fd = os.pipe()
+    stdin_buffer = os.fdopen(read_fd, "rb", buffering=0)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stdin_buffer))
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        os.close(write_fd)
+        assert kill_switch.wait_halted(0.4)
+        record = next(item for item in audit.verify().records if item.kind == "KILL")
+        assert record.data["trigger"] == "supervisor_lost"
+        assert record.data["reason"] == "stdin EOF"
+    finally:
+        stdin_buffer.close()
+        _stop_loop(loop, loop_thread)
+
+
+def test_watchdog_does_not_wait_for_held_audit_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    lock_held = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_lock() -> None:
+        with audit.audit_commit_lock:
+            lock_held.set()
+            deadline = time.monotonic() + 1.0
+            while not release_lock.is_set() and time.monotonic() < deadline:
+                release_lock.wait(0.1)
+
+    holder = threading.Thread(target=hold_lock, name="audit-lock-holder")
+    holder.start()
+    assert lock_held.wait(0.2)
+    kill_switch = KillSwitch(audit)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        started_at = time.monotonic()
+        kill_switch.trigger("test", "lock contention")
+        assert kill_switch.wait_halted(0.55)
+        assert time.monotonic() - started_at < 0.55
+        assert kill_switch.kill_record_missing
+    finally:
+        release_lock.set()
+        holder.join(timeout=0.4)
+        _stop_loop(loop, loop_thread)
+    assert not holder.is_alive()
+
+
+def test_commit_released_within_fifty_ms_is_logged_before_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    audit.intent("commit", "staged-write", {})
+    kill_switch = KillSwitch(audit)
+    loop, loop_thread, _ = _start_loop()
+    entered_guard = threading.Event()
+    release_effect = threading.Event()
+    destination = tmp_path / "committed.txt"
+    staged = tmp_path / "staged.tmp"
+    failures: list[Exception] = []
+
+    def commit() -> None:
+        try:
+            with audit.commit_guard(kill_switch.is_killed) as guard:
+                entered_guard.set()
+                release_effect.wait(0.05)
+                staged.write_text("complete", encoding="utf-8")
+                os.replace(staged, destination)  # noqa: PTH105
+                guard.log_outcome("commit", "ok", {})
+        except Exception as error:
+            failures.append(error)
+
+    thread = threading.Thread(target=commit, name="test-commit")
+    try:
+        kill_switch.start(loop)
+        thread.start()
+        assert entered_guard.wait(0.3)
+        kill_switch.trigger("test", "during commit")
+        time.sleep(0.02)
+        release_effect.set()
+        assert kill_switch.wait_halted(0.5)
+        thread.join(timeout=0.3)
+        assert not thread.is_alive()
+        assert failures == []
+        assert destination.read_text(encoding="utf-8") == "complete"
+        kinds = [record.kind for record in audit.verify().records]
+        assert kinds.index(EventKind.OUTCOME.value) < kinds.index(EventKind.KILL.value)
+    finally:
+        release_effect.set()
+        if thread.ident is not None:
+            thread.join(timeout=0.3)
+        _stop_loop(loop, loop_thread)
+
+
+def test_tracked_tasks_cancel_on_loop_and_log_cancellation_from_watchdog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    for call_id in ("one", "two", "three"):
+        audit.intent(call_id, "sleep", {})
+    kill_switch = KillSwitch(audit)
+    original_append = audit.append
+    cancellation_threads: list[int] = []
+
+    def record_append(kind: EventKind | str, data: JsonObject) -> object:
+        if kind == EventKind.CANCELLED:
+            cancellation_threads.append(threading.get_ident())
+        return original_append(kind, data)
+
+    monkeypatch.setattr(audit, "append", record_append)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        loop_thread_id = threading.get_ident()
+        kill_switch.start(loop)
+        never = asyncio.Event()
+        ready = [asyncio.Event() for _ in range(3)]
+        caught_exception = asyncio.Event()
+
+        async def sleeper(index: int) -> None:
+            async with kill_switch.track(("one", "two", "three")[index]):
+                ready[index].set()
+                if index == 1:
+                    try:
+                        await never.wait()
+                    except Exception:
+                        caught_exception.set()
+                else:
+                    await never.wait()
+
+        tasks = [asyncio.create_task(sleeper(index)) for index in range(3)]
+        await asyncio.gather(*(event.wait() for event in ready))
+        original_cancel_all = kill_switch._cancel_all
+        callback_threads: list[int] = []
+
+        def observe_cancel_callback(completed: concurrent.futures.Future[None]) -> None:
+            callback_threads.append(threading.get_ident())
+            assert all(not task.done() for task in tasks)
+            original_cancel_all(completed)
+
+        monkeypatch.setattr(kill_switch, "_cancel_all", observe_cancel_callback)
+        trigger_thread = threading.Thread(
+            target=kill_switch.trigger,
+            args=("test", "cancel tasks"),
+        )
+        trigger_thread.start()
+        await asyncio.to_thread(trigger_thread.join, 0.3)
+        assert kill_switch.is_killed()
+        assert await asyncio.to_thread(kill_switch.wait_halted, 0.5)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert all(task.cancelled() for task in tasks)
+        assert kill_switch.inflight_ids() == ()
+        assert not caught_exception.is_set()
+        assert callback_threads == [loop_thread_id]
+        assert cancellation_threads and all(
+            thread_id != loop_thread_id for thread_id in cancellation_threads
+        )
+
+    asyncio.run(exercise())
+    result = audit.verify()
+    assert result.ok
+    cancelled = [record for record in result.records if record.kind == EventKind.CANCELLED.value]
+    assert len(cancelled) == 3
+    assert all(type(record.data["elapsed_ms"]) is int for record in cancelled)
+    kill_record = next(record for record in result.records if record.kind == EventKind.KILL.value)
+    assert kill_record.data["in_flight"] == ["one", "two", "three"]
+    halted = next(record for record in result.records if record.kind == EventKind.HALTED.value)
+    assert type(halted.data["kill_latency_ms"]) is int
+    with pytest.raises(KillFinalityError):
+        audit.intent("late", "sleep", {})
+
+
+def test_cleanup_partials_removes_nested_sidecars_and_keeps_other_files(tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    nested = staging / "sub"
+    nested.mkdir(parents=True)
+    (staging / "a.partial").write_text("a", encoding="utf-8")
+    (nested / "b.partial").write_text("b", encoding="utf-8")
+    other = staging / "c.txt"
+    other.write_text("keep", encoding="utf-8")
+    assert cleanup_partials(staging) == 2
+    assert not (staging / "a.partial").exists()
+    assert not (nested / "b.partial").exists()
+    assert other.read_text(encoding="utf-8") == "keep"
+
+
+def test_children_are_terminated_then_killed_after_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+
+    class FakeChild:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+            self.running = True
+
+        def poll(self) -> int | None:
+            return None if self.running else 0
+
+        def terminate(self) -> None:
+            self.calls.append("terminate")
+
+        def wait(self, timeout: float | None = None) -> object:
+            self.calls.append("wait")
+            raise TimeoutError("still running")
+
+        def kill(self) -> None:
+            self.calls.append("kill")
+            self.running = False
+
+    child = FakeChild()
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    kill_switch.register_child(child)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        kill_switch.trigger("test", "terminate child")
+        assert kill_switch.wait_halted(0.4)
+    finally:
+        _stop_loop(loop, loop_thread)
+    assert child.calls == ["terminate", "wait", "kill"]
+
+
+def test_staged_commit_racing_kill_is_atomic_twenty_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    offsets = secrets.SystemRandom()
+
+    async def run_races() -> None:
+        loop = asyncio.get_running_loop()
+        for index in range(20):
+            run_dir = tmp_path / str(index)
+            run_dir.mkdir()
+            audit = _audit(run_dir)
+            call_id = f"commit-{index}"
+            audit.intent(call_id, "staged-write", {})
+            kill_switch = KillSwitch(audit)
+            kill_switch.start(loop)
+            barrier = threading.Barrier(3)
+            destination = run_dir / "final.txt"
+            staged = run_dir / "pending.tmp"
+            result: list[bool] = []
+            if index % 2 == 0:
+                commit_delay = offsets.uniform(0.006, 0.012)
+                kill_delay = offsets.uniform(0.0, 0.002)
+            else:
+                commit_delay = offsets.uniform(0.0, 0.002)
+                kill_delay = offsets.uniform(0.006, 0.012)
+
+            def perform_commit(
+                barrier: threading.Barrier = barrier,
+                commit_delay: float = commit_delay,
+                audit: AuditLog = audit,
+                kill_switch: KillSwitch = kill_switch,
+                staged: Path = staged,
+                destination: Path = destination,
+                call_id: str = call_id,
+                result: list[bool] = result,
+            ) -> None:
+                barrier.wait()
+                time.sleep(commit_delay)
+                try:
+                    with audit.commit_guard(kill_switch.is_killed) as guard:
+                        staged.write_text("atomic", encoding="utf-8")
+                        os.replace(staged, destination)  # noqa: PTH105
+                        guard.log_outcome(call_id, "ok", {})
+                    result.append(True)
+                except KillRefused:
+                    result.append(False)
+
+            def trigger_kill(
+                barrier: threading.Barrier = barrier,
+                kill_delay: float = kill_delay,
+                kill_switch: KillSwitch = kill_switch,
+            ) -> None:
+                barrier.wait()
+                time.sleep(kill_delay)
+                kill_switch.trigger("race", "atomicity")
+
+            commit_thread = threading.Thread(target=perform_commit)
+            trigger_thread = threading.Thread(target=trigger_kill)
+            commit_thread.start()
+            trigger_thread.start()
+            barrier.wait()
+            await asyncio.to_thread(commit_thread.join, 0.3)
+            await asyncio.to_thread(trigger_thread.join, 0.3)
+            assert not commit_thread.is_alive()
+            assert not trigger_thread.is_alive()
+            assert await asyncio.to_thread(kill_switch.wait_halted, 0.5)
+            assert len(result) == 1
+            verified = audit.verify()
+            assert verified.ok
+            records = list(verified.records)
+            kill_index = next(pos for pos, record in enumerate(records) if record.kind == "KILL")
+            if result[0]:
+                assert destination.read_text(encoding="utf-8") == "atomic"
+                outcome_index = next(
+                    pos
+                    for pos, record in enumerate(records)
+                    if record.kind == "OUTCOME" and record.data.get("call_id") == call_id
+                )
+                assert outcome_index < kill_index
+            else:
+                assert not destination.exists()
+
+    asyncio.run(run_races())

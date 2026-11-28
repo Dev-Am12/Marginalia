@@ -1,1 +1,1 @@
-"""Process supervision and shutdown handling."""
+"""Process supervisor for the Marginalia agent."""

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from marginalia.audit import chain
-from marginalia.supervisor.core import read_heartbeat, reset
+from marginalia.supervisor.core import SupervisorConfig, read_heartbeat, reset, run
 from tests.support.procs import cleanup_pids, pid_alive, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +27,7 @@ def _start(
     hard_after: float = 0.6,
     wedge: float = 30.0,
     deadline: float | None = None,
+    startup_grace: float = 15.0,
 ) -> subprocess.Popen[str]:
     state.mkdir(parents=True, exist_ok=True)
     chain_path = state / "audit.jsonl"
@@ -46,6 +47,8 @@ def _start(
         str(hard_after),
         "--wedge-s",
         str(wedge),
+        "--startup-grace-s",
+        str(startup_grace),
     ]
     if deadline is not None:
         command.extend(("--deadline-s", str(deadline)))
@@ -97,7 +100,13 @@ def _read_pids(state: Path) -> list[int]:
     return pids
 
 
-def _finish(process: subprocess.Popen[str], state: Path, timeout: float = 12) -> tuple[int, str]:
+def _finish(
+    process: subprocess.Popen[str],
+    state: Path,
+    timeout: float = 12,
+    *,
+    cleanup: bool = True,
+) -> tuple[int, str]:
     try:
         output, _ = process.communicate(timeout=timeout)
         return int(process.returncode), output
@@ -105,7 +114,8 @@ def _finish(process: subprocess.Popen[str], state: Path, timeout: float = 12) ->
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
-        cleanup_pids(_read_pids(state))
+        if cleanup:
+            cleanup_pids(_read_pids(state))
 
 
 def _assert_tree_dead(state: Path) -> None:
@@ -215,7 +225,7 @@ def test_latch_refuses_then_reset_allows_clean_run(tmp_path: Path) -> None:
         try:
             code, output = _finish(refused, state, 3)
             assert code == 3
-            assert f"python -m marginalia.supervisor reset --state-dir {state}" in output
+            assert f'python -m marginalia.supervisor reset --state-dir "{state}"' in output
             assert not (state / "ready").exists()
         finally:
             cleanup_pids(_read_pids(state))
@@ -264,6 +274,103 @@ def test_deadline_triggers_cooperative_kill(tmp_path: Path) -> None:
         _assert_tree_dead(state)
     finally:
         cleanup_pids(_read_pids(state))
+
+
+@pytest.mark.parametrize(("mode", "observed_code"), [("exit1-on-kill", 1), ("halt-less", 130)])
+def test_incomplete_cooperative_stop_is_forced(
+    tmp_path: Path, mode: str, observed_code: int
+) -> None:
+    state = tmp_path / "state"
+    process = _start(state, mode, hard_after=2.0)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        (state / "STOP").write_text("stop", encoding="ascii")
+        code, _ = _finish(process, state, 8)
+        assert code == 131
+        result = _verified_chain(state)
+        forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
+        assert forced.data["reason"] == "incomplete_cooperative_stop"
+        assert forced.data["agent_exit_code"] == observed_code
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["forced"] is True
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_clean_exit_sweeps_leaked_grandchild_and_records_note(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "leaky-exit")
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        code, _ = _finish(process, state, 5, cleanup=False)
+        assert code == 0
+        assert wait_until(lambda: not any(pid_alive(pid) for pid in _read_pids(state)), 2)
+        result = _verified_chain(state)
+        note = next(
+            record
+            for record in result.records
+            if record.kind == "NOTE" and record.data.get("note") == "leftover processes swept"
+        )
+        assert note.data["count"] is None
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_slow_first_heartbeat_gets_startup_grace_and_stale_file_is_removed(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "heartbeat.json").write_text('{"seq": 9000}', encoding="utf-8")
+    process = _start(state, "slow-start", wedge=2, startup_grace=5)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        code, _ = _finish(process, state, 8)
+        assert code == 0
+        result = _verified_chain(state)
+        assert not any(record.kind == "FORCED_EXIT" for record in result.records)
+        heartbeat = read_heartbeat(state / "heartbeat.json")
+        assert heartbeat is not None
+        seq = heartbeat["seq"]
+        assert isinstance(seq, int) and seq < 9000
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_wedge_kills_agent_that_never_writes_first_heartbeat(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "no-heartbeat-wedged", wedge=2, startup_grace=2, hard_after=0.5)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        code, _ = _finish(process, state, 8)
+        assert code == 131
+        result = _verified_chain(state)
+        forced = next(record for record in result.records if record.kind == "FORCED_EXIT")
+        assert forced.data["trigger"] == "wedge"
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_latch_banner_quotes_state_directory_with_spaces(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state with spaces"
+    state.mkdir()
+    (state / "KILLED.latch").write_text("{}", encoding="ascii")
+    result = run(
+        SupervisorConfig(
+            state_dir=state,
+            agent_argv=[sys.executable],
+            chain_path=state / "audit.jsonl",
+            anchor_path=state / "anchor.json",
+        )
+    )
+    assert result == 3
+    command_path = f'"{state}"' if os.name == "nt" else f"'{state}'"
+    assert (
+        f"python -m marginalia.supervisor reset --state-dir {command_path}"
+        in capsys.readouterr().out
+    )
 
 
 def test_stale_stop_removed_and_note_recorded(tmp_path: Path) -> None:

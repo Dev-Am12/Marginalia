@@ -78,8 +78,6 @@ def cleanup_partials(staging_dir: Path | None) -> int:
 class KillSwitch:
     """Coordinate one kill flag with audit, in-flight tasks, and children."""
 
-    exit_code = 130
-
     def __init__(self, audit: AuditLog, *, staging_dir: Path | None = None) -> None:
         self.audit = audit
         self.staging_dir = Path(staging_dir) if staging_dir is not None else None
@@ -89,6 +87,7 @@ class KillSwitch:
         self._registry_lock = threading.Lock()
         self._trigger_name: str | None = None
         self._signal_trigger: str | None = None
+        self._signal_t0: float | None = None
         self._reason: str | None = None
         self._t0: float | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -103,6 +102,13 @@ class KillSwitch:
         self._watchdog_failure: str | None = None
         self._cancel_wait_timed_out = False
         self.kill_record_missing = False
+        self._kill_record_written = False
+        self._halted_record_written = False
+
+    @property
+    def exit_code(self) -> int:
+        """Return success only when the durable KILL and HALTED records exist."""
+        return 130 if self._kill_record_written and self._halted_record_written else 134
 
     def is_killed(self) -> bool:
         """Return the single kill event flag's current value."""
@@ -121,6 +127,7 @@ class KillSwitch:
 
     def _signal_handler(self, signum: int, _: object) -> None:
         if not self._event.is_set() and self._trigger_name is None:
+            self._signal_t0 = time.monotonic()
             self._signal_trigger = "SIGTERM" if signum == signal.SIGTERM else "SIGBREAK"
             self._event.set()
 
@@ -197,8 +204,20 @@ class KillSwitch:
         stdin = sys.stdin
         if stdin is None:
             return
+        try:
+            stdin_buffer = getattr(stdin, "buffer", None)
+            read = getattr(stdin_buffer, "read", None)
+            if not callable(read):
+                raise AttributeError("stdin has no usable buffer")
+        except Exception as error:
+            sys.stderr.write(f"stdin lifeline unavailable: {type(error).__name__}\n")
+            return
         while not self._event.is_set():
-            value = stdin.buffer.read(1)
+            try:
+                value = read(1)
+            except Exception as error:
+                sys.stderr.write(f"stdin lifeline unavailable: {type(error).__name__}\n")
+                return
             if value == b"":
                 self.trigger("supervisor_lost", "stdin EOF")
                 return
@@ -242,7 +261,7 @@ class KillSwitch:
             if self._trigger_name is None:
                 self._trigger_name = self._signal_trigger or "kill_requested"
                 self._reason = "signal" if self._signal_trigger is not None else "kill requested"
-                self._t0 = time.monotonic()
+                self._t0 = self._signal_t0 if self._signal_t0 is not None else time.monotonic()
             if self._t0 is None or self._reason is None:
                 raise RuntimeError("kill trigger metadata was not initialized")
             return self._trigger_name, self._reason, self._t0
@@ -316,6 +335,8 @@ class KillSwitch:
                 ),
             ):
                 self.kill_record_missing = True
+            else:
+                self._kill_record_written = True
 
             loop = self._loop
             completion: concurrent.futures.Future[None] = concurrent.futures.Future()
@@ -335,7 +356,7 @@ class KillSwitch:
             self._terminate_children()
             partials_removed = cleanup_partials(self.staging_dir)
             latency_ms = int((time.monotonic() - started_at) * 1000)
-            self._try_append(
+            self._halted_record_written = self._try_append(
                 EventKind.HALTED,
                 cast(
                     JsonObject,
@@ -352,6 +373,8 @@ class KillSwitch:
             )
         except Exception as error:
             self._watchdog_failure = type(error).__name__
+            self._halted_record_written = False
+            sys.stderr.write(f"kill watchdog failed: {type(error).__name__}\n")
         finally:
             heartbeat = self._heartbeat
             if heartbeat is not None:

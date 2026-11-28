@@ -134,13 +134,22 @@ def check_audit_chain_imports(root: Path) -> list[str]:
 
 
 def check_supervisor_imports(root: Path) -> list[str]:
-    """Allow supervisor imports only from stdlib or audit.chain."""
+    """Allow stdlib, audit.chain, and modules within supervisor/ itself."""
     violations: list[str] = []
     directory = root / "src" / "marginalia" / "supervisor"
     for path in _python_files(directory):
         for module, line_number in _import_roots(path):
             top_level = module.split(".", maxsplit=1)[0]
-            if top_level not in _STDLIB and module != "marginalia.audit.chain":
+            allowed_marginalia = (
+                module == "marginalia.audit.chain"
+                or module
+                in {
+                    "marginalia.supervisor",
+                    "marginalia.supervisor.*",
+                }
+                or module.startswith("marginalia.supervisor.")
+            )
+            if top_level not in _STDLIB and not allowed_marginalia:
                 violations.append(
                     f"{path.relative_to(root).as_posix()}:{line_number}: disallowed import {module}"
                 )
@@ -259,6 +268,28 @@ def test_audit_and_supervisor_checkers_report_boundary_imports(tmp_path: Path) -
     assert any(
         "disallowed import pydantic" in error for error in check_supervisor_imports(tmp_path)
     )
+
+
+def test_supervisor_checker_allows_local_imports_and_rejects_other_marginalia(
+    tmp_path: Path,
+) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/supervisor/local.py",
+        "from marginalia.supervisor import procs\nimport marginalia.supervisor.core\n",
+    )
+    assert check_supervisor_imports(tmp_path) == []
+
+    disallowed = {
+        "control": "import marginalia.control\n",
+        "audit_log": "from marginalia.audit.log import AuditLog\n",
+        "third_party": "import pydantic\n",
+    }
+    for name, source in disallowed.items():
+        root = tmp_path / name
+        _write_module(root, "src/marginalia/supervisor/bad.py", source)
+        violations = check_supervisor_imports(root)
+        assert violations, f"checker passed violating import: {name}"
 
 
 def test_global_checker_reports_forbidden_constructs_and_import_locations(tmp_path: Path) -> None:

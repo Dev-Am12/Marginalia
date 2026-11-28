@@ -133,7 +133,7 @@ def test_kill_check_refuses_before_body_and_releases_lock(tmp_path: Path) -> Non
     audit_log.intent("call", "tool", {})
     body_ran = False
     with pytest.raises(KillRefused):
-        with audit_log.commit_guard(kill_check=lambda: True):
+        with audit_log.commit_guard("call", kill_check=lambda: True):
             body_ran = True
     assert not body_ran
     acquired = threading.Event()
@@ -160,7 +160,7 @@ def test_commit_guard_logs_outcome_while_holding_lock(tmp_path: Path) -> None:
             other_thread_acquired.set()
             audit_log.audit_commit_lock.release()
 
-    with audit_log.commit_guard() as guard:
+    with audit_log.commit_guard("call") as guard:
         thread = threading.Thread(target=try_lock)
         thread.start()
         thread.join(timeout=0.3)
@@ -176,22 +176,52 @@ def test_commit_guard_exception_logs_failed_outcome_and_reraises(tmp_path: Path)
     audit_log = _make_log(tmp_path)
     audit_log.intent("call", "tool", {})
     with pytest.raises(RuntimeError, match="effect failed"):
-        with audit_log.commit_guard():
+        with audit_log.commit_guard("call"):
             raise RuntimeError("effect failed")
     result = audit_log.verify()
     assert result.ok
     assert result.records[-1].data["status"] == "failed"
 
 
-def test_commit_guard_requires_outcome_and_binds_single_intent(tmp_path: Path) -> None:
+def test_commit_guard_requires_outcome_and_binds_requested_open_call(tmp_path: Path) -> None:
     audit_log = _make_log(tmp_path)
     audit_log.intent("unlogged", "tool", {})
     with pytest.raises(AuditStateError):
-        with audit_log.commit_guard():
+        with audit_log.commit_guard("unlogged"):
             pass
     audit_log.intent("one", "tool", {})
     audit_log.intent("two", "tool", {})
+    with audit_log.commit_guard("one") as guard:
+        with pytest.raises(AuditStateError):
+            guard.log_outcome("two", "wrong-call", {})
+        guard.log_outcome("one", "ok", {})
+    assert audit_log.verify().ok
+
+
+def test_commit_guard_works_with_two_open_intents(tmp_path: Path) -> None:
+    audit_log = _make_log(tmp_path)
+    audit_log.intent("one", "tool", {})
+    audit_log.intent("two", "tool", {})
+    with audit_log.commit_guard("two") as guard:
+        guard.log_outcome("two", "ok", {})
+    assert set(audit_log._open_intents) == {"one"}
+    assert audit_log.verify().ok
+
+
+def test_commit_guard_refuses_unknown_call_id(tmp_path: Path) -> None:
+    audit_log = _make_log(tmp_path)
+    audit_log.intent("known", "tool", {})
     with pytest.raises(AuditStateError):
-        with audit_log.commit_guard():
-            pytest.fail("body ran with ambiguous open intents")
+        with audit_log.commit_guard("unknown"):
+            pytest.fail("body ran for an unknown call id")
+    assert audit_log.verify().ok
+
+
+def test_orphan_intent_does_not_block_guard_for_different_call(tmp_path: Path) -> None:
+    audit_log = _make_log(tmp_path)
+    audit_log.intent("orphan-from-crash", "tool", {})
+    audit_log.intent("new-call", "tool", {})
+    with audit_log.commit_guard("new-call") as guard:
+        guard.log_outcome("new-call", "ok", {})
+    assert set(audit_log._open_intents) == {"orphan-from-crash"}
     assert audit_log.verify().ok

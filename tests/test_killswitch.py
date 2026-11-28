@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import marginalia.control.killswitch as killswitch_module
 from marginalia.audit.chain import JsonObject
 from marginalia.audit.log import AuditLog, EventKind, KillFinalityError, KillRefused
 from marginalia.control.killswitch import KillSwitch, cleanup_partials
@@ -157,11 +158,65 @@ def test_watchdog_does_not_wait_for_held_audit_lock(
         assert kill_switch.wait_halted(0.55)
         assert time.monotonic() - started_at < 0.55
         assert kill_switch.kill_record_missing
+        assert kill_switch.exit_code == 134
     finally:
         release_lock.set()
         holder.join(timeout=0.4)
         _stop_loop(loop, loop_thread)
     assert not holder.is_alive()
+
+
+def test_watchdog_exception_is_reported_and_exit_code_is_134(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+
+    def fail_cleanup(_: Path | None) -> int:
+        raise RuntimeError("simulated watchdog failure")
+
+    monkeypatch.setattr(killswitch_module, "cleanup_partials", fail_cleanup)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        kill_switch.trigger("test", "watchdog exception")
+        assert kill_switch.wait_halted(0.5)
+        assert kill_switch.exit_code == 134
+        assert "watchdog failed: RuntimeError" in capsys.readouterr().err
+        assert audit.verify().ok
+    finally:
+        _stop_loop(loop, loop_thread)
+
+
+def test_signal_time_is_used_for_watchdog_latency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    kill_switch._signal_handler(signal.SIGTERM, None)
+    time.sleep(0.2)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        assert kill_switch.wait_halted(0.5)
+        halted = next(record for record in audit.verify().records if record.kind == "HALTED")
+        latency = halted.data["kill_latency_ms"]
+        assert isinstance(latency, int) and latency >= 150
+    finally:
+        _stop_loop(loop, loop_thread)
+
+
+def test_stdin_without_a_usable_buffer_reports_and_returns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace())
+    kill_switch = KillSwitch(_audit(tmp_path))
+    kill_switch._stdin_lifeline()
+    assert "stdin lifeline unavailable" in capsys.readouterr().err
 
 
 def test_commit_released_within_fifty_ms_is_logged_before_kill(
@@ -180,7 +235,7 @@ def test_commit_released_within_fifty_ms_is_logged_before_kill(
 
     def commit() -> None:
         try:
-            with audit.commit_guard(kill_switch.is_killed) as guard:
+            with audit.commit_guard("commit", kill_switch.is_killed) as guard:
                 entered_guard.set()
                 release_effect.wait(0.05)
                 staged.write_text("complete", encoding="utf-8")
@@ -382,7 +437,7 @@ def test_staged_commit_racing_kill_is_atomic_twenty_times(
                 barrier.wait()
                 time.sleep(commit_delay)
                 try:
-                    with audit.commit_guard(kill_switch.is_killed) as guard:
+                    with audit.commit_guard(call_id, kill_switch.is_killed) as guard:
                         staged.write_text("atomic", encoding="utf-8")
                         os.replace(staged, destination)  # noqa: PTH105
                         guard.log_outcome(call_id, "ok", {})

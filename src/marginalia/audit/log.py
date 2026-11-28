@@ -240,17 +240,23 @@ class AuditLog:
 
     def commit_guard(
         self,
+        call_id: str,
         kill_check: Callable[[], bool] | None = None,
     ) -> _CommitGuard:
         """Hold the shared commit lock across the kill check, effect, and outcome."""
-        return _CommitGuard(self, kill_check)
+        return _CommitGuard(self, call_id, kill_check)
 
 
 class _CommitGuard(AbstractContextManager["_CommitGuard"]):
-    def __init__(self, audit_log: AuditLog, kill_check: Callable[[], bool] | None) -> None:
+    def __init__(
+        self,
+        audit_log: AuditLog,
+        call_id: str,
+        kill_check: Callable[[], bool] | None,
+    ) -> None:
         self._audit_log = audit_log
+        self._bound_call_id = call_id
         self._kill_check = kill_check
-        self._call_id: str | None = None
         self._entered = False
         self._logged = False
 
@@ -261,9 +267,8 @@ class _CommitGuard(AbstractContextManager["_CommitGuard"]):
             audit_log._assert_usable()
             if (self._kill_check is not None and self._kill_check()) or audit_log._killed:
                 raise KillRefused("commit refused after kill request")
-            if len(audit_log._open_intents) != 1:
-                raise AuditStateError("commit guard requires exactly one open intent")
-            self._call_id = next(iter(audit_log._open_intents))
+            if not self._bound_call_id or self._bound_call_id not in audit_log._open_intents:
+                raise AuditStateError("commit guard requires its call id to be open")
             self._entered = True
             return self
         except BaseException:
@@ -272,8 +277,8 @@ class _CommitGuard(AbstractContextManager["_CommitGuard"]):
 
     def log_outcome(self, call_id: str, status: str, data: JsonObject) -> AuditEvent:
         """Append the outcome for the intent bound to this guard."""
-        if not self._entered or self._call_id != call_id:
-            raise AuditStateError("commit guard outcome does not match its open intent")
+        if not self._entered or self._bound_call_id != call_id:
+            raise AuditStateError("commit guard outcome does not match its bound call id")
         if self._logged:
             raise AuditStateError("commit guard already logged its outcome")
         event = self._audit_log._append_locked(
@@ -287,12 +292,12 @@ class _CommitGuard(AbstractContextManager["_CommitGuard"]):
         audit_log = self._audit_log
         try:
             if exc_type is not None:
-                if not self._logged and self._call_id is not None:
+                if not self._logged:
                     try:
                         self._audit_log._append_locked(
                             EventKind.OUTCOME,
                             {
-                                "call_id": self._call_id,
+                                "call_id": self._bound_call_id,
                                 "status": "failed",
                                 "data": {},
                             },

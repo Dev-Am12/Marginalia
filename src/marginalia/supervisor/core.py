@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Mapping
@@ -30,6 +31,7 @@ class SupervisorConfig:
     hard_kill_after_s: float = 3.0
     wedge_s: float = 5.0
     deadline_s: float | None = None
+    startup_grace_s: float = 15.0
 
 
 def _timestamp() -> str:
@@ -71,6 +73,21 @@ def _append_note(config: SupervisorConfig, note: str) -> None:
         _timestamp(),
         anchor_path=config.anchor_path,
     )
+
+
+def _append_sweep_note(config: SupervisorConfig, leftovers: bool | None) -> None:
+    if leftovers is not True:
+        return
+    try:
+        chain.append_next(
+            config.chain_path,
+            "NOTE",
+            {"note": "leftover processes swept", "count": None},
+            _timestamp(),
+            anchor_path=config.anchor_path,
+        )
+    except (OSError, ValueError):
+        return
 
 
 def _write_stop(state_dir: Path, trigger: str) -> None:
@@ -153,6 +170,12 @@ def _kill_tree(
     return leftovers, fallback
 
 
+def _wait_tree_dead(process: subprocess.Popen[bytes], job: procs.JobObject | None) -> None:
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _tree_state(process, job) is True:
+        time.sleep(0.02)
+
+
 def _wait_reap(process: subprocess.Popen[bytes], timeout_s: float = 1.0) -> int:
     try:
         return int(process.wait(timeout=timeout_s))
@@ -182,8 +205,11 @@ def _latch(
             "agent_exit_code": exit_code,
         },
     )
-    verified = chain.verify(config.chain_path, anchor_path=config.anchor_path)
-    head = verified.head if verified.ok else "unavailable"
+    try:
+        verified = chain.verify(config.chain_path, anchor_path=config.anchor_path)
+        head = verified.head if verified.ok else "unavailable"
+    except (OSError, ValueError):
+        head = "unavailable"
     leftovers = _tree_state(process, job)
     print(
         f"Marginalia stopped: trigger={trigger} latency_ms={latency_ms} "
@@ -200,6 +226,7 @@ def _hard_exit_record(
     process: subprocess.Popen[bytes],
     leftovers: bool | None,
     fallback: bool,
+    observed_exit_code: int | None = None,
 ) -> None:
     payload = cast(
         chain.JsonObject,
@@ -208,7 +235,9 @@ def _hard_exit_record(
             "reason": reason,
             "hard_after_ms": hard_after_ms,
             "agent_pid": process.pid,
-            "agent_exit_code": process.returncode,
+            "agent_exit_code": (
+                process.returncode if observed_exit_code is None else observed_exit_code
+            ),
             "leftovers": leftovers,
             "fallback": fallback,
         },
@@ -226,6 +255,14 @@ def _hard_exit_record(
         _atomic_json(config.state_dir / "FORCED_EXIT.json", payload)
 
 
+def _has_verified_halted(config: SupervisorConfig) -> bool:
+    try:
+        result = chain.verify(config.chain_path, anchor_path=config.anchor_path)
+    except (OSError, ValueError):
+        return False
+    return result.ok and any(record.kind == "HALTED" for record in result.records)
+
+
 def _loop_trigger(
     config: SupervisorConfig,
     process: subprocess.Popen[bytes],
@@ -235,6 +272,8 @@ def _loop_trigger(
     heartbeat_path = config.state_dir / "heartbeat.json"
     last_seq: int | None = None
     heartbeat_changed_at = time.monotonic()
+    first_heartbeat_deadline = heartbeat_changed_at + config.startup_grace_s
+    heartbeat_seen = False
     previous_iteration = heartbeat_changed_at
     deadline_at = started_at + config.deadline_s if config.deadline_s is not None else None
     poll_s = config.stop_poll_ms / 1000
@@ -243,8 +282,11 @@ def _loop_trigger(
         if iteration_at - previous_iteration > 2.0:
             current = read_heartbeat(heartbeat_path)
             seq = current.get("seq") if current is not None else None
-            last_seq = seq if type(seq) is int else None
+            if type(seq) is int:
+                heartbeat_seen = True
+                last_seq = seq
             heartbeat_changed_at = iteration_at
+            first_heartbeat_deadline = iteration_at + config.startup_grace_s
         previous_iteration = iteration_at
         if (config.state_dir / "STOP").exists():
             return "stop_file", "STOP file present"
@@ -255,9 +297,12 @@ def _loop_trigger(
         heartbeat = read_heartbeat(heartbeat_path)
         seq = heartbeat.get("seq") if heartbeat is not None else None
         if type(seq) is int and seq != last_seq:
+            heartbeat_seen = True
             last_seq = seq
             heartbeat_changed_at = iteration_at
-        elif iteration_at - heartbeat_changed_at >= config.wedge_s:
+        elif heartbeat_seen and iteration_at - heartbeat_changed_at >= config.wedge_s:
+            return "wedge", "heartbeat sequence stopped advancing"
+        elif not heartbeat_seen and iteration_at >= first_heartbeat_deadline:
             return "wedge", "heartbeat sequence stopped advancing"
         time.sleep(poll_s)
     return None
@@ -268,13 +313,15 @@ def run(config: SupervisorConfig) -> int:
     config.state_dir.mkdir(parents=True, exist_ok=True)
     latch_path = config.state_dir / "KILLED.latch"
     if latch_path.exists():
-        command = f"python -m marginalia.supervisor reset --state-dir {config.state_dir}"
+        quoted_state_dir = _quote_state_dir(config.state_dir)
+        command = f"python -m marginalia.supervisor reset --state-dir {quoted_state_dir}"
         print(f"*** MARGINALIA KILL LATCH IS SET; REFUSING TO START ***\nReset with: {command}")
         return 3
     stale_stop = config.state_dir / "STOP"
     if stale_stop.exists():
         stale_stop.unlink()
         _append_note(config, "removed stale STOP file at startup")
+    (config.state_dir / "heartbeat.json").unlink(missing_ok=True)
 
     old_handlers: dict[int, object] = {}
     process: subprocess.Popen[bytes] | None = None
@@ -300,6 +347,9 @@ def run(config: SupervisorConfig) -> int:
                     reason = "agent returned cooperative kill code"
                     trigger_at = time.monotonic()
                 else:
+                    leftovers, fallback = _kill_tree(process, job)
+                    _wait_tree_dead(process, job)
+                    _append_sweep_note(config, leftovers)
                     return exit_code
             else:
                 trigger, reason = event
@@ -319,6 +369,7 @@ def run(config: SupervisorConfig) -> int:
                     trigger_at = time.monotonic()
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
+                _wait_tree_dead(process, job)
                 _hard_exit_record(
                     config,
                     trigger=trigger or "unexpected",
@@ -328,6 +379,7 @@ def run(config: SupervisorConfig) -> int:
                     leftovers=leftovers,
                     fallback=fallback,
                 )
+                _append_sweep_note(config, leftovers)
                 _latch(
                     config,
                     trigger=trigger or "unexpected",
@@ -339,11 +391,35 @@ def run(config: SupervisorConfig) -> int:
                 )
                 return 131
 
-            # A killed agent can leave descendants behind even after its own exit.
+            # A dead agent may still have descendants in its process group or Job Object.
             leftovers, fallback = _kill_tree(process, job)
+            exit_code = int(process.wait())
+            _wait_tree_dead(process, job)
+            _append_sweep_note(config, leftovers)
             if trigger is None:
                 trigger = "agent_initiated"
                 trigger_at = time.monotonic()
+            if exit_code != 130 or not _has_verified_halted(config):
+                _hard_exit_record(
+                    config,
+                    trigger=trigger,
+                    reason="incomplete_cooperative_stop",
+                    hard_after_ms=hard_after_ms,
+                    process=process,
+                    leftovers=leftovers,
+                    fallback=fallback,
+                    observed_exit_code=exit_code,
+                )
+                _latch(
+                    config,
+                    trigger=trigger,
+                    started_at=trigger_at or time.monotonic(),
+                    forced=True,
+                    exit_code=exit_code,
+                    process=process,
+                    job=job,
+                )
+                return 131
             _latch(
                 config,
                 trigger=trigger,
@@ -361,6 +437,7 @@ def run(config: SupervisorConfig) -> int:
             if process is not None:
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
+                _wait_tree_dead(process, job)
                 _hard_exit_record(
                     config,
                     trigger=trigger,
@@ -370,6 +447,7 @@ def run(config: SupervisorConfig) -> int:
                     leftovers=leftovers,
                     fallback=fallback,
                 )
+                _append_sweep_note(config, leftovers)
                 _latch(
                     config,
                     trigger=trigger,
@@ -381,8 +459,27 @@ def run(config: SupervisorConfig) -> int:
                 )
             return 131
     finally:
-        if process is not None and process.stdin is not None:
-            process.stdin.close()
+        if process is not None:
+            if process.poll() is None:
+                try:
+                    _kill_tree(process, job)
+                    _wait_reap(process)
+                    _wait_tree_dead(process, job)
+                except BaseException:
+                    try:
+                        process.kill()
+                        process.wait()
+                    except (OSError, subprocess.SubprocessError) as cleanup_error:
+                        sys.stderr.write(
+                            f"supervisor final cleanup failed: {type(cleanup_error).__name__}\n"
+                        )
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except OSError as close_error:
+                    sys.stderr.write(
+                        f"supervisor stdin close failed: {type(close_error).__name__}\n"
+                    )
         if job is not None:
             job.close()
         if old_handlers:
@@ -401,3 +498,10 @@ def reset(state_dir: Path) -> int:
             continue
     print(f"Removed: {', '.join(removed) if removed else 'nothing'}")
     return 0
+
+
+def _quote_state_dir(state_dir: Path) -> str:
+    value = str(state_dir)
+    if os.name == "nt":
+        return f'"{value}"'
+    return "'" + value.replace("'", "'\\''") + "'"

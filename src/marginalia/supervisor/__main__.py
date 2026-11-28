@@ -18,6 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--anchor", required=True, type=Path)
     run_parser.add_argument("--hard-kill-after-s", type=float, default=3.0)
     run_parser.add_argument("--wedge-s", type=float, default=5.0)
+    run_parser.add_argument("--startup-grace-s", type=float, default=15.0)
     run_parser.add_argument("--deadline-s", type=float)
     run_parser.add_argument("agent_argv", nargs=argparse.REMAINDER)
     reset_parser = commands.add_parser("reset")
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         args.hard_kill_after_s < 0
         or args.wedge_s <= 0
+        or args.startup_grace_s < 0
         or (args.deadline_s is not None and args.deadline_s <= 0)
     ):
         parser.error("kill and deadline timing values must be positive")
@@ -45,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
             hard_kill_after_s=args.hard_kill_after_s,
             wedge_s=args.wedge_s,
             deadline_s=args.deadline_s,
+            startup_grace_s=args.startup_grace_s,
         )
     )
 

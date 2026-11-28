@@ -6,11 +6,14 @@ import argparse
 import asyncio
 import ctypes
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from marginalia.audit.log import AuditLog, EventKind
+from marginalia.control.heartbeat import HeartbeatWriter
 from marginalia.control.killswitch import KillSwitch
 
 
@@ -48,12 +51,68 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--chain", required=True, type=Path)
     parser.add_argument("--anchor", required=True, type=Path)
-    parser.add_argument("--mode", choices=("coop", "wedged", "exit0"), required=True)
+    parser.add_argument(
+        "--mode",
+        choices=(
+            "coop",
+            "wedged",
+            "exit0",
+            "exit1-on-kill",
+            "halt-less",
+            "leaky-exit",
+            "slow-start",
+            "no-heartbeat-wedged",
+        ),
+        required=True,
+    )
     args = parser.parse_args(argv)
     args.state_dir.mkdir(parents=True, exist_ok=True)
     audit = AuditLog(args.chain, args.anchor)
     audit.append(EventKind.RUN_START, {"test_agent": True})
     if args.mode == "exit0":
+        return 0
+
+    if args.mode in {
+        "exit1-on-kill",
+        "halt-less",
+        "leaky-exit",
+        "slow-start",
+        "no-heartbeat-wedged",
+    }:
+        grandchild = _spawn_grandchild()
+        _write_pid(args.state_dir / "agent.pid", os.getpid())
+        _write_pid(args.state_dir / "grandchild.pid", grandchild.pid)
+        ready_path = args.state_dir / "ready"
+        if args.mode in {"exit1-on-kill", "halt-less"}:
+
+            def on_kill_signal(_: int, __: object) -> None:
+                if args.mode == "halt-less":
+                    os._exit(130)
+                raise SystemExit(1)
+
+            signal.signal(signal.SIGTERM, on_kill_signal)
+            signal_break = getattr(signal, "SIGBREAK", None)
+            if signal_break is not None:
+                signal.signal(signal_break, on_kill_signal)
+            ready_path.write_text("ready", encoding="ascii")
+            while True:
+                time.sleep(1)
+        if args.mode == "leaky-exit":
+            ready_path.write_text("ready", encoding="ascii")
+            return 0
+        if args.mode == "slow-start":
+            ready_path.write_text("ready", encoding="ascii")
+            time.sleep(3)
+            heartbeat = HeartbeatWriter(
+                args.state_dir / "heartbeat.json",
+                progress_fn=lambda: 1,
+                rate_wait_fn=lambda: False,
+            )
+            time.sleep(0.3)
+            heartbeat.stop()
+            return 0
+        ready_path.write_text("ready", encoding="ascii")
+        _hold_gil()
         return 0
 
     kill_switch = KillSwitch(audit, staging_dir=args.state_dir / "staging")

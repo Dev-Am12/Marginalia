@@ -6,9 +6,10 @@ import ctypes
 import os
 import signal
 import subprocess
+import sys
 from ctypes import wintypes
 
-if os.name == "nt":
+if sys.platform == "win32":
     _DWORD = wintypes.DWORD
     _HANDLE = wintypes.HANDLE
     _ULONGLONG = ctypes.c_ulonglong
@@ -66,7 +67,7 @@ class JobObject:
     def __init__(self, pid: int) -> None:
         self.handle: int | None = None
         self.error: str | None = None
-        if os.name != "nt":
+        if sys.platform != "win32":
             return
         try:
             self._assign(pid)
@@ -75,6 +76,8 @@ class JobObject:
             self.close()
 
     def _assign(self, pid: int) -> None:
+        if sys.platform != "win32":
+            return
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = _HANDLE
@@ -119,7 +122,9 @@ class JobObject:
             kernel32.CloseHandle(process)
 
     def terminate(self) -> bool:
-        if os.name != "nt" or self.handle is None:
+        if sys.platform != "win32":
+            return False
+        if self.handle is None:
             return False
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.TerminateJobObject.argtypes = [_HANDLE, _DWORD]
@@ -129,7 +134,9 @@ class JobObject:
         return True
 
     def active_processes(self) -> int | None:
-        if os.name != "nt" or self.handle is None:
+        if sys.platform != "win32":
+            return None
+        if self.handle is None:
             return None
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.QueryInformationJobObject.argtypes = [
@@ -152,6 +159,8 @@ class JobObject:
         return int(info.ActiveProcesses)
 
     def close(self) -> None:
+        if sys.platform != "win32":
+            return
         if self.handle is None:
             return
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)

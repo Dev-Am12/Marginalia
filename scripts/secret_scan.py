@@ -15,7 +15,7 @@ Finding = tuple[str, int, str]
 _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GROQ_KEY", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
     ("GOOGLE_API_KEY", re.compile(r"AIza[A-Za-z0-9_-]{35}")),
-    ("OPENAI_KEY", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    ("OPENAI_KEY", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}")),
     ("GITHUB_TOKEN", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("AWS_ACCESS_KEY_ID", re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}")),
     (
@@ -45,9 +45,6 @@ _SKIP_DIRS = {
     ".ruff_cache",
     ".hypothesis",
     ".cache",
-    "cache",
-    "caches",
-    "state",
 }
 
 
@@ -59,11 +56,34 @@ def _is_env_file(name: str) -> bool:
 def _walk_files(root: Path) -> Iterable[Path]:
     """Yield scan-eligible files under root without opening excluded env files."""
     for current, directory_names, file_names in os.walk(root):
-        directory_names[:] = sorted(name for name in directory_names if name not in _SKIP_DIRS)
         current_path = Path(current)
+        at_root = current_path == root
+        directory_names[:] = sorted(
+            name
+            for name in directory_names
+            if name not in _SKIP_DIRS and not (at_root and name == "state")
+        )
         for file_name in sorted(file_names):
             if not _is_env_file(file_name):
                 yield current_path / file_name
+
+
+def _ci_environment_files(root: Path) -> list[Finding]:
+    """Find excluded env files for CI without opening their contents."""
+    findings: list[Finding] = []
+    for current, directory_names, file_names in os.walk(root):
+        current_path = Path(current)
+        at_root = current_path == root
+        directory_names[:] = sorted(
+            name
+            for name in directory_names
+            if name not in _SKIP_DIRS and not (at_root and name == "state")
+        )
+        for file_name in file_names:
+            if _is_env_file(file_name):
+                relative_path = (current_path / file_name).relative_to(root).as_posix()
+                findings.append((relative_path, 1, "CI_ENV_FILE_PRESENT"))
+    return findings
 
 
 def _line_rules(line: str) -> set[str]:
@@ -83,6 +103,8 @@ def scan_repository(root: Path, *, ci: bool | None = None) -> list[Finding]:
     findings: list[Finding] = []
     root = root.resolve()
     use_ci_checks = os.environ.get("CI") == "true" if ci is None else ci
+    if use_ci_checks:
+        findings.extend(_ci_environment_files(root))
     for path in _walk_files(root):
         relative_path = path.relative_to(root).as_posix()
         if use_ci_checks and _is_env_file(path.name):
@@ -97,7 +119,9 @@ def scan_repository(root: Path, *, ci: bool | None = None) -> list[Finding]:
                 assignment = _ENV_ASSIGNMENT.match(line)
                 if assignment and _ENV_SECRET_NAME.search(assignment.group(1)):
                     if assignment.group(2) != "":
-                        findings.append((relative_path, line_number, "ENV_EXAMPLE_SECRET_NOT_EMPTY"))
+                        findings.append(
+                            (relative_path, line_number, "ENV_EXAMPLE_SECRET_NOT_EMPTY")
+                        )
     if use_ci_checks and (root / "state").is_dir():
         findings.append(("state/", 1, "CI_STATE_DIRECTORY_PRESENT"))
     return sorted(set(findings))

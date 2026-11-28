@@ -48,7 +48,8 @@ If `git status` shows `.env`, `state/` or a key-looking file as tracked or stage
 
 - Add or upgrade a dependency **only if the prompt approves it.** It must be MIT/BSD/Apache-2.0 (no GPL/AGPL; **PyMuPDF is banned**), pure-Python or with wheels for all three OSes, **pinned to an exact version at least 14 days old**.
 - Banned: Docker tooling, Pillow, torch/embedding stacks, LangChain/LangGraph/n8n, any package that needs compilers on the judge's machine.
--Dev-only exception: hypothesis (MPL-2.0) may appear in requirements-dev.txt only; it is never imported from src/ and never vendored.
+- Dev-only exception: hypothesis (MPL-2.0) may appear in requirements-dev.txt only; it is never imported from src/ and never vendored.
+- License and age rules apply to direct pins. Transitive dependencies must not be GPL/AGPL/LGPL, and the ban list applies to them too.
 
 ## 6. Originality (hackathon Rule 07)
 

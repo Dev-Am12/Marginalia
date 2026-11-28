@@ -30,6 +30,7 @@ _POLICY_ALLOWED = {
     "unicodedata",
     "datetime",
     "pydantic",
+    "urllib",
 }
 _STDLIB = set(sys.stdlib_module_names)
 
@@ -72,15 +73,25 @@ def check_policy_imports(root: Path) -> list[str]:
         except (OSError, SyntaxError) as error:
             violations.append(f"{relative}: cannot parse: {error}")
             continue
-        for module, line_number in _import_roots(path):
-            allowed = (
-                module == "urllib.parse"
-                or module.startswith("urllib.parse.")
-                or module.startswith("marginalia.policy.")
-                or module in _POLICY_ALLOWED
-            )
-            if not allowed:
-                violations.append(f"{relative}:{line_number}: disallowed import {module}")
+        for imported in ast.walk(tree):
+            if isinstance(imported, ast.Import):
+                import_names = [(alias.name, imported.lineno, 0) for alias in imported.names]
+            elif isinstance(imported, ast.ImportFrom):
+                import_names = [(imported.module or "", imported.lineno, imported.level)]
+            else:
+                continue
+            for module, line_number, level in import_names:
+                top_level = module.split(".", maxsplit=1)[0]
+                allowed = (
+                    level == 1
+                    or (level == 0 and top_level in _POLICY_ALLOWED and top_level != "urllib")
+                    or (level == 0 and module == "urllib.parse")
+                    or (level == 0 and module.startswith("urllib.parse."))
+                    or (level == 0 and module in {"marginalia.policy", "marginalia.policy.*"})
+                    or (level == 0 and module.startswith("marginalia.policy."))
+                )
+                if not allowed:
+                    violations.append(f"{relative}:{line_number}: disallowed import {module}")
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in {
@@ -92,8 +103,14 @@ def check_policy_imports(root: Path) -> list[str]:
                     "input",
                 }:
                     violations.append(f"{relative}:{node.lineno}: forbidden call {node.func.id}")
-                if isinstance(node.func, ast.Attribute) and node.func.attr in {"now", "today", "utcnow"}:
-                    violations.append(f"{relative}:{node.lineno}: forbidden clock call {node.func.attr}")
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {
+                    "now",
+                    "today",
+                    "utcnow",
+                }:
+                    violations.append(
+                        f"{relative}:{node.lineno}: forbidden clock call {node.func.attr}"
+                    )
     return violations
 
 
@@ -136,7 +153,7 @@ def check_global_safety(root: Path) -> list[str]:
     source_root = root / "src" / "marginalia"
     for path in _python_files(source_root):
         relative = path.relative_to(source_root)
-        approved_subprocess = "supervisor" in relative.parts or "ingest" in relative.parts
+        approved_subprocess = bool(relative.parts) and relative.parts[0] in {"supervisor", "ingest"}
         relative_path = path.relative_to(root).as_posix()
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -152,19 +169,44 @@ def check_global_safety(root: Path) -> list[str]:
                 )
                 for module in imported:
                     if module in {"pickle", "marshal"}:
-                        violations.append(f"{relative_path}:{node.lineno}: forbidden import {module}")
+                        violations.append(
+                            f"{relative_path}:{node.lineno}: forbidden import {module}"
+                        )
                     if module == "subprocess" and not approved_subprocess:
-                        violations.append(f"{relative_path}:{node.lineno}: subprocess import outside approved package")
+                        violations.append(
+                            f"{relative_path}:{node.lineno}: subprocess import outside "
+                            "approved package"
+                        )
+                if isinstance(node, ast.ImportFrom) and node.module == "os":
+                    for alias in node.names:
+                        if alias.name in {"system", "getppid"}:
+                            violations.append(
+                                f"{relative_path}:{node.lineno}: forbidden os.{alias.name} import"
+                            )
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec"}:
-                    violations.append(f"{relative_path}:{node.lineno}: forbidden call {node.func.id}")
+                    violations.append(
+                        f"{relative_path}:{node.lineno}: forbidden call {node.func.id}"
+                    )
                 if isinstance(node.func, ast.Attribute) and node.func.attr in {"system", "getppid"}:
                     if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
-                        violations.append(f"{relative_path}:{node.lineno}: forbidden os.{node.func.attr}")
-                if any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True for keyword in node.keywords):
+                        violations.append(
+                            f"{relative_path}:{node.lineno}: forbidden os.{node.func.attr}"
+                        )
+                if any(
+                    keyword.arg == "shell"
+                    and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is True
+                    for keyword in node.keywords
+                ):
                     violations.append(f"{relative_path}:{node.lineno}: forbidden shell=True")
-            elif isinstance(node, ast.ExceptHandler) and node.type is None:
-                violations.append(f"{relative_path}:{node.lineno}: forbidden bare except")
+            elif isinstance(node, ast.ExceptHandler):
+                if node.type is None:
+                    violations.append(f"{relative_path}:{node.lineno}: forbidden bare except")
+                if node.body and all(isinstance(statement, ast.Pass) for statement in node.body):
+                    violations.append(
+                        f"{relative_path}:{node.lineno}: forbidden pass-only except handler"
+                    )
     return violations
 
 
@@ -186,18 +228,45 @@ def test_policy_checker_reports_imports_calls_and_clock_access(tmp_path: Path) -
     assert any("forbidden clock call now" in violation for violation in violations)
 
 
+def test_policy_checker_rejects_non_parse_urllib_and_allows_collections_abc(
+    tmp_path: Path,
+) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/policy/bad.py",
+        "import urllib.request\nfrom collections.abc import Sequence\n",
+    )
+    violations = check_policy_imports(tmp_path)
+    assert any("disallowed import urllib.request" in error for error in violations)
+    assert not any("collections.abc" in error for error in violations)
+
+
+def test_policy_checker_allows_one_level_relative_import_only(tmp_path: Path) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/policy/relative.py",
+        "from .rules import Rule\nfrom ..outside import Value\n",
+    )
+    violations = check_policy_imports(tmp_path)
+    assert any("disallowed import outside" in error for error in violations)
+    assert not any("disallowed import rules" in error for error in violations)
+
+
 def test_audit_and_supervisor_checkers_report_boundary_imports(tmp_path: Path) -> None:
     _write_module(tmp_path, "src/marginalia/audit/chain.py", "import httpx\n")
     _write_module(tmp_path, "src/marginalia/supervisor/bad.py", "import pydantic\n")
     assert any("disallowed import httpx" in error for error in check_audit_chain_imports(tmp_path))
-    assert any("disallowed import pydantic" in error for error in check_supervisor_imports(tmp_path))
+    assert any(
+        "disallowed import pydantic" in error for error in check_supervisor_imports(tmp_path)
+    )
 
 
 def test_global_checker_reports_forbidden_constructs_and_import_locations(tmp_path: Path) -> None:
     _write_module(
         tmp_path,
         "src/marginalia/other.py",
-        "import subprocess\nimport pickle\neval('x')\nsubprocess.run([], shell=True)\ntry:\n    pass\nexcept:\n    pass\n",
+        "import subprocess\nimport pickle\n"
+        "eval('x')\nsubprocess.run([], shell=True)\ntry:\n    pass\nexcept:\n    pass\n",
     )
     violations = check_global_safety(tmp_path)
     assert any("subprocess import outside approved package" in error for error in violations)
@@ -212,3 +281,43 @@ def test_global_checker_rejects_os_process_inspection(tmp_path: Path) -> None:
     violations = check_global_safety(tmp_path)
     assert any("forbidden os.system" in error for error in violations)
     assert any("forbidden os.getppid" in error for error in violations)
+
+
+def test_global_checker_rejects_imported_os_process_functions(tmp_path: Path) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/other.py",
+        "from os import system, getppid\n",
+    )
+    violations = check_global_safety(tmp_path)
+    assert any("forbidden os.system import" in error for error in violations)
+    assert any("forbidden os.getppid import" in error for error in violations)
+
+
+def test_global_checker_rejects_typed_pass_only_handlers(tmp_path: Path) -> None:
+    _write_module(
+        tmp_path,
+        "src/marginalia/other.py",
+        "try:\n    operation()\nexcept ValueError:\n    pass\n",
+    )
+    violations = check_global_safety(tmp_path)
+    assert any("pass-only except handler" in error for error in violations)
+
+
+def test_subprocess_is_allowed_only_in_first_package_path_part(tmp_path: Path) -> None:
+    _write_module(tmp_path, "src/marginalia/other/supervisor/bad.py", "import subprocess\n")
+    _write_module(tmp_path, "src/marginalia/supervisor/allowed.py", "import subprocess\n")
+    violations = check_global_safety(tmp_path)
+    assert any("other/supervisor/bad.py" in error for error in violations)
+    assert not any("supervisor/allowed.py" in error for error in violations)
+
+
+def test_real_repository_passes_every_boundary_checker() -> None:
+    repository_root = Path(__file__).resolve().parents[1]
+    violations = (
+        check_policy_imports(repository_root)
+        + check_audit_chain_imports(repository_root)
+        + check_supervisor_imports(repository_root)
+        + check_global_safety(repository_root)
+    )
+    assert violations == []

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from marginalia.audit.log import AuditAppendError, AuditLog, EventKind
 from marginalia.clock import FixedClock
 from marginalia.control.killswitch import KillSwitch
 from marginalia.gateway.budget import BudgetExceeded, BudgetTracker
-from marginalia.gateway.gateway import Gateway, ToolCallable
+from marginalia.gateway.gateway import Gateway, ToolCallable, ToolResult, build_dummy_toolset
 from marginalia.gateway.mandate_io import effective_mandate, load_mandate
 from marginalia.gateway.runlayout import create_run_layout
 from marginalia.policy.contract import RunContract, derive_contract
@@ -28,6 +29,8 @@ from marginalia.policy.types import (
     Origin,
     Proposal,
 )
+from marginalia.supervisor.core import reset
+from marginalia.tools.destructive import DESTRUCTIVE_TOOL_NAMES
 from marginalia.tools.dummy import dummy_read
 from marginalia.tools.staging import StageWriter
 
@@ -109,6 +112,55 @@ def test_run_layout_is_per_run_and_keeps_global_kill_files_under_state(tmp_path:
         first.stage_dir("unknown")
 
 
+def test_reset_after_kill_starts_a_fresh_chain_for_the_next_run(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout_a = create_run_layout(tmp_path)
+    audit_a = AuditLog(layout_a.audit_path, layout_a.anchor_path, clock=lambda: "run-a")
+    audit_a.append(EventKind.RUN_START, {"run_id": layout_a.run_id})
+    audit_a.intent("run-a-call", "ingest_file", {})
+    audit_a.append(
+        EventKind.KILL,
+        {"trigger": "test", "reason": "test kill", "in_flight": ["run-a-call"]},
+    )
+    audit_a.outcome("run-a-call", "cancelled", {})
+    audit_a.append(EventKind.HALTED, {"trigger": "test", "reason": "test kill"})
+    layout_a.latch_path.write_text("{}", encoding="utf-8")
+    killed_records = audit_a.verify().records
+    assert any(record.kind == EventKind.KILL for record in killed_records)
+
+    assert reset(layout_a.state_root) == 0
+    assert "KILLED.latch" in capsys.readouterr().out
+    assert not layout_a.latch_path.exists()
+
+    layout_b = create_run_layout(tmp_path)
+    audit_b = AuditLog(layout_b.audit_path, layout_b.anchor_path, clock=lambda: "run-b")
+    mandate = _mandate()
+    gateway_b = Gateway(
+        mandate,
+        _contract(mandate),
+        audit_b,
+        KillSwitch(audit_b, staging_dir=layout_b.staging_root),
+        BudgetTracker(mandate),
+        {"ingest_file": dummy_read},
+    )
+    assert layout_b.audit_path != layout_a.audit_path
+    assert audit_b.verify().records == ()
+
+    result = asyncio.run(gateway_b.execute(_proposal("ingest_file", call_id="run-b-call")))
+
+    assert result.action is DecisionAction.ALLOW
+    run_b_records = audit_b.verify().records
+    assert [record.seq for record in run_b_records] == [1, 2, 3]
+    assert [record.kind for record in run_b_records] == [
+        EventKind.DECISION,
+        EventKind.INTENT,
+        EventKind.OUTCOME,
+    ]
+    assert audit_a.verify().records == killed_records
+
+
 def test_mandate_load_and_effective_endpoint_are_explicitly_injected(tmp_path: Path) -> None:
     mandate_path = Path(__file__).resolve().parents[1] / "mandate.example.yaml"
     mandate, original_hash = load_mandate(mandate_path)
@@ -143,7 +195,15 @@ def test_gateway_dummy_call_has_decision_intent_outcome_and_does_not_log_value(
     assert "fake scholarly metadata" not in str([record.data for record in records])
 
 
-@pytest.mark.parametrize("tool_name", ["delete_file", "send_message"])
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "overwrite_workspace_file",
+        "apply_patch_to_draft",
+        "delete_file",
+        "send_message",
+    ],
+)
 def test_gateway_defense_in_depth_refuses_destructive_even_if_decide_allows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -159,6 +219,12 @@ def test_gateway_defense_in_depth_refuses_destructive_even_if_decide_allows(
     assert result.action is DecisionAction.DENY
     assert result.rule_ids == ("INV1_GATEWAY",)
     assert [record.kind for record in audit.verify().records] == ["DECISION"]
+
+
+def test_dummy_toolset_has_no_destructive_callables(tmp_path: Path) -> None:
+    layout = create_run_layout(tmp_path)
+    toolset = build_dummy_toolset(layout.staging_root, _mandate().budgets.item.bytes_fetched)
+    assert DESTRUCTIVE_TOOL_NAMES.isdisjoint(toolset)
 
 
 def test_gateway_defense_in_depth_refuses_unknown_even_if_decide_allows(
@@ -238,11 +304,19 @@ def test_commit_guard_kill_refusal_closes_intent_and_returns_halt(
         stage_tools=("stage_note",),
     )
     calls = 0
+    kill_recorded = False
     real_is_killed = kill_switch.is_killed
 
     def flip_during_commit() -> bool:
-        nonlocal calls
+        nonlocal calls, kill_recorded
         calls += 1
+        if calls >= 3 and not kill_recorded:
+            kill_recorded = True
+            kill_switch.trigger("test", "kill during commit")
+            audit.append(
+                EventKind.KILL,
+                {"trigger": "test", "reason": "kill during commit", "in_flight": ["call-1"]},
+            )
         return calls >= 3 or real_is_killed()
 
     monkeypatch.setattr(kill_switch, "is_killed", flip_during_commit)
@@ -254,9 +328,61 @@ def test_commit_guard_kill_refusal_closes_intent_and_returns_halt(
     assert result.action is DecisionAction.HALT
     assert result.status == "refused_by_kill"
     records = audit.verify().records
-    assert [record.kind for record in records] == ["DECISION", "INTENT", "OUTCOME"]
+    assert [record.kind for record in records] == [
+        "DECISION",
+        "INTENT",
+        "KILL",
+        "OUTCOME",
+    ]
     assert records[-1].data["status"] == "refused_by_kill"
+    assert records[-1].seq > next(record.seq for record in records if record.kind == EventKind.KILL)
     assert not (staging_root / "notes" / "refused.md").exists()
+
+
+def test_slow_staged_commit_does_not_block_the_event_loop(tmp_path: Path) -> None:
+    gateway, _, _, staging_root, _ = _gateway(
+        tmp_path / "gateway",
+        stage_tools=("stage_note",),
+    )
+    real_writer = gateway.tools["stage_note"]
+    commit_started = threading.Event()
+
+    def slow_stage(proposal: Proposal, payload: bytes | None) -> object:
+        commit_started.set()
+        threading.Event().wait(0.15)
+        return real_writer(proposal, payload)
+
+    gateway.tools["stage_note"] = slow_stage
+    proposal = _proposal(
+        "stage_note",
+        params={"path": Labeled(value="notes/slow.md", origin=Origin.O2, source_id="template")},
+    )
+
+    async def exercise() -> tuple[ToolResult, int, int]:
+        ticks = 0
+        finished = False
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while not finished:
+                ticks += 1
+                await asyncio.sleep(0.005)
+
+        ticker_task = asyncio.create_task(ticker())
+        execution_task = asyncio.create_task(gateway.execute(proposal, payload=b"slow template"))
+        await asyncio.wait_for(asyncio.to_thread(commit_started.wait), timeout=1.0)
+        ticks_at_commit_start = ticks
+        result = await execution_task
+        ticks_after_commit = ticks
+        finished = True
+        await ticker_task
+        return result, ticks_at_commit_start, ticks_after_commit
+
+    result, ticks_at_commit_start, ticks_after_commit = asyncio.run(exercise())
+
+    assert result.action is DecisionAction.ALLOW
+    assert ticks_after_commit > ticks_at_commit_start
+    assert (staging_root / "notes" / "slow.md").read_bytes() == b"slow template"
 
 
 def test_gateway_reissues_parameter_origins_from_registry_not_source_labels(tmp_path: Path) -> None:

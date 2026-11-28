@@ -8,6 +8,7 @@ import pytest
 
 from marginalia.gateway.runlayout import create_run_layout
 from marginalia.policy.types import Labeled, Origin, Proposal
+from marginalia.tools import staging as staging_module
 from marginalia.tools.staging import StageWriteError, write_staged
 
 
@@ -39,6 +40,36 @@ def test_staging_publishes_create_only_inside_run_kind_directory(tmp_path: Path)
             max_bytes=100,
         )
     assert target.read_bytes() == b"templated content"
+
+
+def test_temporary_file_uses_partial_suffix_and_is_removed_after_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout = create_run_layout(tmp_path)
+    real_mkstemp = staging_module.tempfile.mkstemp
+    used_suffixes: list[str | None] = []
+
+    def capture_mkstemp(
+        suffix: str | None = None,
+        prefix: str | None = None,
+        dir: Path | str | None = None,
+        text: bool = False,
+    ) -> tuple[int, str]:
+        used_suffixes.append(suffix)
+        return real_mkstemp(suffix=suffix, prefix=prefix, dir=dir, text=text)
+
+    monkeypatch.setattr(staging_module.tempfile, "mkstemp", capture_mkstemp)
+    target = write_staged(
+        layout.staging_root,
+        _proposal("notes/partial-check.md"),
+        b"templated content",
+        max_bytes=100,
+    )
+
+    assert target.read_bytes() == b"templated content"
+    assert used_suffixes == [".partial"]
+    assert not tuple(target.parent.glob("*.partial"))
 
 
 @pytest.mark.parametrize(

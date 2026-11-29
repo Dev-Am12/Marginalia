@@ -37,4 +37,7 @@ venv = ".venv"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q --strict-markers -m 'not live'"
-markers = ["live: calls a live LLM; run only with LIVE_OK"]
+markers = [
+    "live: calls a live LLM; run only with LIVE_OK",
+    "slow: takes more than about 2.5 seconds or sleeps in real time",
+]

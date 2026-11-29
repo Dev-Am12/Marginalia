@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -54,6 +55,7 @@ class IngestRunner:
         kill_switch: KillSwitch,
         *,
         worker_argv: Sequence[str] | None = None,
+        timeout_s: float = WORKER_TIMEOUT_S,
     ) -> None:
         self.workspace_root = Path(workspace_root).absolute()
         self.blob_store = blob_store
@@ -64,6 +66,10 @@ class IngestRunner:
             not isinstance(part, str) or not part for part in self.worker_argv
         ):
             raise ValueError("worker argv must be a nonempty sequence of strings")
+        # This timeout seam is used by tests only; CLI, env vars, and document data never set it.
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be positive and finite")
+        self.timeout_s = float(timeout_s)
 
     @staticmethod
     def _environment() -> dict[str, str]:
@@ -128,7 +134,7 @@ class IngestRunner:
 
             reader = threading.Thread(target=collect_stdout, name="ingest-worker-stdout")
             reader.start()
-            deadline = time.monotonic() + WORKER_TIMEOUT_S
+            deadline = time.monotonic() + self.timeout_s
             while process.poll() is None:
                 if too_large.wait(0.01):
                     self._stop(process)

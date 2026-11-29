@@ -13,20 +13,29 @@ import pytest
 from marginalia.audit.log import AuditLog
 from marginalia.control.killswitch import ChildProcess, KillSwitch
 from marginalia.ingest.blobs import BlobStore
-from marginalia.ingest.runner import IngestError, IngestRunner
+from marginalia.ingest.runner import WORKER_TIMEOUT_S, IngestError, IngestRunner
 from marginalia.policy.types import Labeled, Origin, Proposal
 from marginalia.tools.ingest_tool import IngestTool
 from tests.support.procs import pid_alive, wait_until
 
 
-def _runner(tmp_path: Path, argv: tuple[str, ...]) -> tuple[IngestRunner, KillSwitch]:
+def _runner(
+    tmp_path: Path,
+    argv: tuple[str, ...],
+    *,
+    timeout_s: float = WORKER_TIMEOUT_S,
+) -> tuple[IngestRunner, KillSwitch]:
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "doc.txt").write_text("synthetic source", encoding="utf-8")
     audit = AuditLog(tmp_path / "audit.jsonl", tmp_path / "anchor.json")
     kill_switch = KillSwitch(audit)
     return IngestRunner(
-        workspace, BlobStore(tmp_path / "blobs"), kill_switch, worker_argv=argv
+        workspace,
+        BlobStore(tmp_path / "blobs"),
+        kill_switch,
+        worker_argv=argv,
+        timeout_s=timeout_s,
     ), kill_switch
 
 
@@ -107,8 +116,22 @@ def test_runner_converts_crash_and_invalid_json_to_typed_errors(
         runner.run("doc.txt", "text")
 
 
+def test_runner_default_timeout_is_15s(tmp_path: Path) -> None:
+    runner, _ = _runner(tmp_path, _fake_json())
+    assert WORKER_TIMEOUT_S == 15.0
+    assert runner.timeout_s == 15.0
+    with pytest.raises(ValueError, match="timeout_s"):
+        _runner(tmp_path, _fake_json(), timeout_s=0.0)
+    with pytest.raises(ValueError, match="timeout_s"):
+        _runner(tmp_path, _fake_json(), timeout_s=float("inf"))
+
+
 def test_runner_enforces_timeout_and_stdout_caps(tmp_path: Path) -> None:
-    runner, _ = _runner(tmp_path, (sys.executable, "-c", "import time; time.sleep(30)"))
+    runner, _ = _runner(
+        tmp_path,
+        (sys.executable, "-c", "import time; time.sleep(30)"),
+        timeout_s=1.0,
+    )
     with pytest.raises(IngestError, match="WORKER_TIMEOUT"):
         runner.run("doc.txt", "text")
 

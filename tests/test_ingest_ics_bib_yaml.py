@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from marginalia.ingest.adapters.bibtex import adapt_bibtex
 from marginalia.ingest.adapters.ics import adapt_ics
 from marginalia.ingest.adapters.yamlfile import adapt_yaml
@@ -135,6 +137,7 @@ def test_bibtex_entry_count_cap_marks_result_truncated() -> None:
     assert "BIB_ENTRY_LIMIT" in {finding.kind for finding in result.findings}
 
 
+@pytest.mark.slow
 def test_yaml_rejects_aliases_and_caps_nodes() -> None:
     alias = adapt_yaml(b"base: &anchor [one]\ncopy: *anchor\n")
     assert alias.truncated

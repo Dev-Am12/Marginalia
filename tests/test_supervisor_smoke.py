@@ -171,6 +171,7 @@ def test_signal_cooperative(tmp_path: Path) -> None:
         cleanup_pids(_read_pids(state))
 
 
+@pytest.mark.slow
 def test_wedged_agent_is_hard_killed_after_stop(tmp_path: Path) -> None:
     state = tmp_path / "state"
     # A short grace is deliberate here so this case exercises the hard-kill path.
@@ -199,6 +200,7 @@ def test_wedged_agent_is_hard_killed_after_stop(tmp_path: Path) -> None:
         cleanup_pids(_read_pids(state))
 
 
+@pytest.mark.slow
 def test_heartbeat_wedge_triggers_hard_kill(tmp_path: Path) -> None:
     state = tmp_path / "state"
     # A short grace is deliberate here so this case exercises the hard-kill path.
@@ -364,6 +366,7 @@ def test_clean_exit_sweeps_leaked_grandchild_and_records_note(tmp_path: Path) ->
         cleanup_pids(_read_pids(state))
 
 
+@pytest.mark.slow
 def test_slow_first_heartbeat_gets_startup_grace_and_stale_file_is_removed(
     tmp_path: Path,
 ) -> None:
@@ -385,6 +388,7 @@ def test_slow_first_heartbeat_gets_startup_grace_and_stale_file_is_removed(
         cleanup_pids(_read_pids(state))
 
 
+@pytest.mark.slow
 def test_wedge_kills_agent_that_never_writes_first_heartbeat(tmp_path: Path) -> None:
     state = tmp_path / "state"
     # Keep the hard path quick after the two-second no-heartbeat startup grace.

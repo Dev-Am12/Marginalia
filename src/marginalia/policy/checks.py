@@ -27,7 +27,22 @@ _ARXIV_NEW = re.compile(r"\d{4}\.\d{4,5}(?:v\d+)?")
 _ARXIV_OLD = re.compile(r"[a-z-]+/\d{7}(?:v\d+)?", re.IGNORECASE)
 _PMCID = re.compile(r"PMC\d+", re.IGNORECASE)
 _BLOB_ID = re.compile(r"[0-9a-f]{64}")
-_INGEST_EXTENSIONS = (".txt", ".md", ".vtt", ".csv", ".json", ".html", ".htm", ".eml")
+_INGEST_EXTENSIONS = (
+    ".txt",
+    ".md",
+    ".vtt",
+    ".csv",
+    ".json",
+    ".html",
+    ".htm",
+    ".eml",
+    ".ics",
+    ".bib",
+    ".bibtex",
+    ".yaml",
+    ".yml",
+    ".pdf",
+)
 _RESOURCE_FIELDS = {
     "calls": "llm_calls",
     "llm_calls": "llm_calls",
@@ -200,7 +215,7 @@ def check_path(
                 return _deny("M4", "invalid staging path")
         elif spec is not None and spec.kind is ParamKind.WORKSPACE_PATH:
             if not isinstance(labeled.value, str) or not _valid_relative_path(
-                labeled.value, None, _INGEST_EXTENSIONS
+                labeled.value, None, tool.extensions or _INGEST_EXTENSIONS
             ):
                 return _deny("M4", "invalid workspace path")
     return None

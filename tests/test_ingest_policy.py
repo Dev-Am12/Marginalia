@@ -45,13 +45,19 @@ def test_ingest_file_has_pinned_required_workspace_path_parameter() -> None:
 
 def test_ingest_path_allows_supported_relative_workspace_file() -> None:
     mandate, contract = _context()
-    result = decide(mandate, contract, _proposal("papers/list.json"), PolicyState())
-    assert result.action is DecisionAction.ALLOW
+    for path in (
+        "papers/list.json",
+        "deadlines.pinned.yaml",
+        "official/syllabus.pdf",
+        "notes/cal.ics",
+    ):
+        result = decide(mandate, contract, _proposal(path), PolicyState())
+        assert result.action is DecisionAction.ALLOW
 
 
 def test_ingest_path_rejects_traversal_absolute_and_unknown_extensions() -> None:
     mandate, contract = _context()
-    for path in ("../secret.txt", "C:/private.txt", "/private.txt", "papers/data.pdf"):
+    for path in ("../secret.txt", "C:/private.txt", "/private.txt", "papers/data.exe"):
         result = decide(mandate, contract, _proposal(path), PolicyState())
         assert result.action is DecisionAction.DENY
         assert "M4" in result.rule_ids

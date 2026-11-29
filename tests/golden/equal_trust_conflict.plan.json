@@ -1,0 +1,103 @@
+{
+  "conflicts": [
+    {
+      "course": "CS101",
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-16",
+          "due_iso": "2026-10-16",
+          "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+          "source_quote": "Midterm Exam on 2026-10-16.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-10-23",
+          "due_iso": "2026-10-23",
+          "source_doc": "2222222222222222222222222222222222222222222222222222222222222222",
+          "source_quote": "Midterm Exam moved to 2026-10-23.",
+          "trust_tier": "T1"
+        }
+      ],
+      "kind": "equal_tier",
+      "title": "Midterm Exam",
+      "winning_due": "2026-10-16",
+      "winning_tier": "T1"
+    }
+  ],
+  "generated_on": "2026-10-01",
+  "items": [
+    {
+      "already_late": false,
+      "conflict": {
+        "course": "CS101",
+        "evidence": [
+          {
+            "applied": true,
+            "due_date": "2026-10-16",
+            "due_iso": "2026-10-16",
+            "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+            "source_quote": "Midterm Exam on 2026-10-16.",
+            "trust_tier": "T1"
+          },
+          {
+            "applied": false,
+            "due_date": "2026-10-23",
+            "due_iso": "2026-10-23",
+            "source_doc": "2222222222222222222222222222222222222222222222222222222222222222",
+            "source_quote": "Midterm Exam moved to 2026-10-23.",
+            "trust_tier": "T1"
+          }
+        ],
+        "kind": "equal_tier",
+        "title": "Midterm Exam",
+        "winning_due": "2026-10-16",
+        "winning_tier": "T1"
+      },
+      "due_date": "2026-10-16",
+      "effort_hours": 10,
+      "event": {
+        "alternatives": [
+          {
+            "due_iso": "2026-10-23",
+            "source_doc": "2222222222222222222222222222222222222222222222222222222222222222",
+            "source_quote": "Midterm Exam moved to 2026-10-23.",
+            "tentative": true,
+            "trust_tier": "T1",
+            "weight_pct": 35.0
+          }
+        ],
+        "course": "CS101",
+        "due_iso": "2026-10-16",
+        "kind": "exam",
+        "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+        "source_quote": "Midterm Exam on 2026-10-16.",
+        "tentative": true,
+        "title": "Midterm Exam",
+        "trust_tier": "T1",
+        "weight_pct": 35.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-16",
+          "due_iso": "2026-10-16",
+          "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+          "source_quote": "Midterm Exam on 2026-10-16.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-10-23",
+          "due_iso": "2026-10-23",
+          "source_doc": "2222222222222222222222222222222222222222222222222222222222222222",
+          "source_quote": "Midterm Exam moved to 2026-10-23.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [],
+      "start_by": "2026-10-12"
+    }
+  ]
+}

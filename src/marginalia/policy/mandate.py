@@ -92,6 +92,22 @@ class Tools(FrozenModel):
     destructive_denied: tuple[str, ...]
 
 
+class EffortHours(FrozenModel):
+    assignment: int = Field(default=6, ge=0, le=1000)
+    practical: int = Field(default=4, ge=0, le=1000)
+    report: int = Field(default=8, ge=0, le=1000)
+    presentation: int = Field(default=5, ge=0, le=1000)
+    exam: int = Field(default=10, ge=0, le=1000)
+    other: int = Field(default=3, ge=0, le=1000)
+
+
+class Schedule(FrozenModel):
+    effort_hours: EffortHours = Field(default_factory=EffortHours)
+    study_hours_per_day: int = Field(default=3, ge=1, le=24)
+    verify_lead_days: int = Field(default=2, ge=0, le=365)
+    max_ics_events: int = Field(default=200, ge=1, le=2000)
+
+
 class Mandate(FrozenModel):
     version: Literal[1]
     paths: Paths
@@ -105,6 +121,7 @@ class Mandate(FrozenModel):
     loop: Loop
     tools: Tools
     trust_tiers: dict[str, str]
+    schedule: Schedule = Field(default_factory=Schedule)
 
     def canonical_json(self) -> bytes:
         """Return the stable canonical representation of this validated mandate."""

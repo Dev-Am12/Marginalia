@@ -99,3 +99,14 @@ trust_tiers:
   T1: workspace/official/
   T2: workspace/institutional/
   T3: workspace/notes/
+schedule:
+  effort_hours:
+    assignment: 6
+    practical: 4
+    report: 8
+    presentation: 5
+    exam: 10
+    other: 3
+  study_hours_per_day: 3
+  verify_lead_days: 2
+  max_ics_events: 200

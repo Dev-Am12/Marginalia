@@ -1,0 +1,36 @@
+{
+  "conflicts": [],
+  "generated_on": "2026-10-15",
+  "items": [
+    {
+      "already_late": true,
+      "conflict": null,
+      "due_date": "2026-10-16",
+      "effort_hours": 6,
+      "event": {
+        "alternatives": [],
+        "course": "CS303",
+        "due_iso": "2026-10-16",
+        "kind": "assignment",
+        "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+        "source_quote": "Problem Set 1 due 2026-10-16.",
+        "tentative": false,
+        "title": "Problem Set 1",
+        "trust_tier": "T1",
+        "weight_pct": null
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-16",
+          "due_iso": "2026-10-16",
+          "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+          "source_quote": "Problem Set 1 due 2026-10-16.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [],
+      "start_by": "2026-10-14"
+    }
+  ]
+}

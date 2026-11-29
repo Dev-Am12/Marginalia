@@ -1,0 +1,42 @@
+{
+  "conflicts": [],
+  "generated_on": "2026-10-01",
+  "items": [
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-11-20",
+      "effort_hours": 8,
+      "event": {
+        "alternatives": [],
+        "course": "CS101",
+        "due_iso": "2026-11-20",
+        "kind": "report",
+        "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+        "source_quote": "CS101: Final Essay due 2026-11-20",
+        "tentative": false,
+        "title": "Final Essay",
+        "trust_tier": "T0",
+        "weight_pct": 30.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-11-20",
+          "due_iso": "2026-11-20",
+          "source_doc": "1111111111111111111111111111111111111111111111111111111111111111",
+          "source_quote": "CS101: Final Essay due 2026-11-20",
+          "trust_tier": "T0"
+        }
+      ],
+      "linked_drafts": [
+        {
+          "draft_filename": "report.md",
+          "draft_path": "workspace/drafts/CS101/report.md",
+          "verify_date": "2026-11-18"
+        }
+      ],
+      "start_by": "2026-11-17"
+    }
+  ]
+}

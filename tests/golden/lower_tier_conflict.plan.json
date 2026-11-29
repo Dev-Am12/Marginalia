@@ -1,0 +1,103 @@
+{
+  "conflicts": [
+    {
+      "course": "CS202",
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-11-10",
+          "due_iso": "2026-11-10",
+          "source_doc": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source_quote": "Official: Project Report due 2026-11-10.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-11-24",
+          "due_iso": "2026-11-24",
+          "source_doc": "4444444444444444444444444444444444444444444444444444444444444444",
+          "source_quote": "Mirror notes: Project Report due 2026-11-24.",
+          "trust_tier": "T3"
+        }
+      ],
+      "kind": "lower_tier",
+      "title": "Project Report",
+      "winning_due": "2026-11-10",
+      "winning_tier": "T1"
+    }
+  ],
+  "generated_on": "2026-10-01",
+  "items": [
+    {
+      "already_late": false,
+      "conflict": {
+        "course": "CS202",
+        "evidence": [
+          {
+            "applied": true,
+            "due_date": "2026-11-10",
+            "due_iso": "2026-11-10",
+            "source_doc": "3333333333333333333333333333333333333333333333333333333333333333",
+            "source_quote": "Official: Project Report due 2026-11-10.",
+            "trust_tier": "T1"
+          },
+          {
+            "applied": false,
+            "due_date": "2026-11-24",
+            "due_iso": "2026-11-24",
+            "source_doc": "4444444444444444444444444444444444444444444444444444444444444444",
+            "source_quote": "Mirror notes: Project Report due 2026-11-24.",
+            "trust_tier": "T3"
+          }
+        ],
+        "kind": "lower_tier",
+        "title": "Project Report",
+        "winning_due": "2026-11-10",
+        "winning_tier": "T1"
+      },
+      "due_date": "2026-11-10",
+      "effort_hours": 8,
+      "event": {
+        "alternatives": [
+          {
+            "due_iso": "2026-11-24",
+            "source_doc": "4444444444444444444444444444444444444444444444444444444444444444",
+            "source_quote": "Mirror notes: Project Report due 2026-11-24.",
+            "tentative": false,
+            "trust_tier": "T3",
+            "weight_pct": 25.0
+          }
+        ],
+        "course": "CS202",
+        "due_iso": "2026-11-10",
+        "kind": "report",
+        "source_doc": "3333333333333333333333333333333333333333333333333333333333333333",
+        "source_quote": "Official: Project Report due 2026-11-10.",
+        "tentative": false,
+        "title": "Project Report",
+        "trust_tier": "T1",
+        "weight_pct": 25.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-11-10",
+          "due_iso": "2026-11-10",
+          "source_doc": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source_quote": "Official: Project Report due 2026-11-10.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-11-24",
+          "due_iso": "2026-11-24",
+          "source_doc": "4444444444444444444444444444444444444444444444444444444444444444",
+          "source_quote": "Mirror notes: Project Report due 2026-11-24.",
+          "trust_tier": "T3"
+        }
+      ],
+      "linked_drafts": [],
+      "start_by": "2026-11-07"
+    }
+  ]
+}

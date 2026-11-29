@@ -56,6 +56,8 @@ class IngestRunner:
         *,
         worker_argv: Sequence[str] | None = None,
         timeout_s: float = WORKER_TIMEOUT_S,
+        simulate_slow_parser: bool = False,
+        slow_parser_delay_s: float = 2.0,
     ) -> None:
         self.workspace_root = Path(workspace_root).absolute()
         self.blob_store = blob_store
@@ -70,6 +72,15 @@ class IngestRunner:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("timeout_s must be positive and finite")
         self.timeout_s = float(timeout_s)
+        # Populated only from mandate.testing.simulate_slow_parser; CLI, env, and docs never set it.
+        if (
+            not math.isfinite(slow_parser_delay_s)
+            or slow_parser_delay_s < 0
+            or slow_parser_delay_s > 30.0
+        ):
+            raise ValueError("slow_parser_delay_s must be finite and between 0 and 30 seconds")
+        self.simulate_slow_parser = bool(simulate_slow_parser)
+        self.slow_parser_delay_s = float(slow_parser_delay_s)
 
     @staticmethod
     def _environment() -> dict[str, str]:
@@ -92,7 +103,10 @@ class IngestRunner:
             process.wait(timeout=2.0)
 
     def _worker_output(self, doc_type: str, source_path: Path) -> bytes:
-        command = [*self.worker_argv, doc_type, str(source_path)]
+        command = [*self.worker_argv]
+        if self.simulate_slow_parser and self.slow_parser_delay_s > 0:
+            command.extend(("--slow-delay-s", str(self.slow_parser_delay_s)))
+        command.extend((doc_type, str(source_path)))
         with tempfile.TemporaryDirectory(prefix="marginalia-ingest-") as temporary_cwd:
             try:
                 process = subprocess.Popen(  # noqa: S603 - fixed worker plus validated type/path.

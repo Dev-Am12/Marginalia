@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -35,10 +37,19 @@ _ADAPTERS = {
 }
 
 
-def parse_file(doc_type: str, path: Path) -> dict[str, object]:
+def parse_file(
+    doc_type: str,
+    path: Path,
+    *,
+    slow_delay_s: float = 0.0,
+) -> dict[str, object]:
+    if not math.isfinite(slow_delay_s) or slow_delay_s < 0 or slow_delay_s > 30.0:
+        raise ValueError("slow_delay_s must be finite and between 0 and 30 seconds")
     adapter = _ADAPTERS.get(doc_type)
     if adapter is None:
         raise ValueError("unsupported document type")
+    if slow_delay_s > 0:
+        time.sleep(slow_delay_s)
     with Path(path).open("rb") as source:
         data = source.read(MAX_FILE_BYTES + 1)
     source_truncated = len(data) > MAX_FILE_BYTES
@@ -50,8 +61,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="marginalia.ingest.worker")
     parser.add_argument("doc_type", choices=tuple(_ADAPTERS))
     parser.add_argument("path", type=Path)
+    parser.add_argument("--slow-delay-s", type=float, default=0.0)
     arguments = parser.parse_args(argv)
-    result = parse_file(arguments.doc_type, arguments.path)
+    result = parse_file(
+        arguments.doc_type,
+        arguments.path,
+        slow_delay_s=arguments.slow_delay_s,
+    )
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     return 0
 

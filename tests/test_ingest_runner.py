@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-import marginalia.ingest.runner as runner_module
 from marginalia.audit.log import AuditLog
 from marginalia.control.killswitch import ChildProcess, KillSwitch
 from marginalia.ingest.blobs import BlobStore
@@ -108,11 +107,8 @@ def test_runner_converts_crash_and_invalid_json_to_typed_errors(
         runner.run("doc.txt", "text")
 
 
-def test_runner_enforces_timeout_and_stdout_caps(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runner, _ = _runner(tmp_path, (sys.executable, "-c", "import time; time.sleep(3)"))
-    monkeypatch.setattr(runner_module, "WORKER_TIMEOUT_S", 0.1)
+def test_runner_enforces_timeout_and_stdout_caps(tmp_path: Path) -> None:
+    runner, _ = _runner(tmp_path, (sys.executable, "-c", "import time; time.sleep(30)"))
     with pytest.raises(IngestError, match="WORKER_TIMEOUT"):
         runner.run("doc.txt", "text")
 

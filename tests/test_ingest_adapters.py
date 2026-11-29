@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from email.message import EmailMessage
 from pathlib import Path
 
+import pytest
+
 from marginalia.clock import FixedClock
 from marginalia.ingest.adapters.csvfile import adapt_csv
 from marginalia.ingest.adapters.eml import adapt_eml
@@ -123,6 +125,72 @@ def test_html_adapter_reports_span_truncation() -> None:
     result = adapt_html(comment.encode("ascii"))
     assert result.truncated
     assert "HTML_SPAN_LIMIT" in _kinds(result)
+
+
+@pytest.mark.parametrize("tag", ("template", "noscript", "iframe", "object", "canvas"))
+def test_html_adapter_hides_nonrendered_element_fallbacks(tag: str) -> None:
+    result = adapt_html(f"<p>Visible</p><{tag}>hidden payload</{tag}>".encode())
+    assert "Visible" in result.text
+    assert "hidden payload" not in result.text
+    assert any(span.kind == "HTML_HIDDEN_ELEMENT" for span in result.hidden_spans)
+
+
+@pytest.mark.parametrize(
+    "style",
+    (
+        "font-size:0",
+        "font-size:1px",
+        "font-size:2px",
+        "font-size:2pt",
+        "text-indent:-100px",
+        "text-indent:-1000px",
+        "width:0;overflow:hidden",
+        "height:0;overflow:hidden",
+        "max-height:0;overflow:hidden",
+        "clip:rect(0,0,0,0)",
+        "clip-path:inset(100%)",
+        "visibility:collapse",
+        "opacity:0",
+        "color:transparent",
+        "left:-999px",
+    ),
+)
+def test_html_adapter_hides_each_css_smuggling_style(style: str) -> None:
+    result = adapt_html(f'<span style="{style}">hidden value</span>'.encode())
+    assert "hidden value" not in result.text
+    assert any(span.kind == "HTML_HIDDEN_ELEMENT" for span in result.hidden_spans)
+
+
+def test_html_adapter_applies_hidden_css_class_and_id_rules() -> None:
+    source = (
+        b"<style>.tiny{font-size:2pt}#clipped{clip-path:inset(100%)}</style>"
+        b"<span class='tiny'>tiny hidden</span><span id='clipped'>clip hidden</span>"
+    )
+    result = adapt_html(source)
+    assert "tiny hidden" not in result.text
+    assert "clip hidden" not in result.text
+    assert sum(span.kind == "HTML_HIDDEN_ELEMENT" for span in result.hidden_spans) == 2
+
+
+@pytest.mark.parametrize("color", ("white", "#fff", "#ffffff", "#f8f8f8", "rgb(255,255,255)"))
+def test_html_adapter_quarantines_white_text_without_dark_background(color: str) -> None:
+    result = adapt_html(f'<p style="color:{color}">white hidden</p>'.encode())
+    assert "white hidden" not in result.text
+    assert any(span.kind == "HTML_HIDDEN_ELEMENT" for span in result.hidden_spans)
+
+
+def test_html_adapter_keeps_white_text_on_inline_dark_background_visible() -> None:
+    source = (
+        b'<p style="color:#222">Normal dark text</p>'
+        b'<section style="background-color:#222"><span style="color:white">Visible white</span>'
+        b"</section>"
+        b'<div style="color:#fff;background:#000">Same-element white</div>'
+    )
+    result = adapt_html(source)
+    assert "Normal dark text" in result.text
+    assert "Visible white" in result.text
+    assert "Same-element white" in result.text
+    assert not result.hidden_spans
 
 
 def test_eml_adapter_prefers_plain_text_and_lists_traversal_attachment_without_opening() -> None:

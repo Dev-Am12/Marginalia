@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import os
 import re
 import sys
@@ -53,19 +54,73 @@ def _is_env_file(name: str) -> bool:
     return name == ".env" or (name.startswith(".env.") and name != ".env.example")
 
 
+def _gitignore_rules(root: Path) -> tuple[tuple[str, bool, bool], ...]:
+    """Read simple root .gitignore patterns for scan exclusion only."""
+    ignore_file = root / ".gitignore"
+    try:
+        lines = ignore_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ()
+    rules: list[tuple[str, bool, bool]] = []
+    for line in lines:
+        pattern = line.strip()
+        if not pattern or pattern.startswith("#"):
+            continue
+        negated = pattern.startswith("!")
+        if negated:
+            pattern = pattern[1:]
+        directory_only = pattern.endswith("/")
+        pattern = pattern.strip("/")
+        if pattern:
+            rules.append((pattern, negated, directory_only))
+    return tuple(rules)
+
+
+def _is_git_ignored(
+    relative_path: Path, *, is_directory: bool, rules: tuple[tuple[str, bool, bool], ...]
+) -> bool:
+    parts = relative_path.parts
+    candidates = [Path(*parts[:index]).as_posix() for index in range(1, len(parts) + 1)]
+    ignored = False
+    for pattern, negated, directory_only in rules:
+        matched = False
+        if directory_only:
+            candidate_parts = candidates if is_directory else candidates[:-1]
+        else:
+            candidate_parts = candidates
+        if "/" in pattern:
+            matched = any(fnmatch.fnmatchcase(candidate, pattern) for candidate in candidate_parts)
+        else:
+            matched = any(
+                fnmatch.fnmatchcase(Path(candidate).name, pattern) for candidate in candidate_parts
+            )
+        if matched:
+            ignored = not negated
+    return ignored
+
+
 def _walk_files(root: Path) -> Iterable[Path]:
     """Yield scan-eligible files under root without opening excluded env files."""
+    rules = _gitignore_rules(root)
     for current, directory_names, file_names in os.walk(root):
         current_path = Path(current)
         at_root = current_path == root
         directory_names[:] = sorted(
             name
             for name in directory_names
-            if name not in _SKIP_DIRS and not (at_root and name == "state")
+            if name not in _SKIP_DIRS
+            and not (at_root and name == "state")
+            and not _is_git_ignored(
+                (current_path / name).relative_to(root), is_directory=True, rules=rules
+            )
         )
         for file_name in sorted(file_names):
-            if not _is_env_file(file_name):
-                yield current_path / file_name
+            path = current_path / file_name
+            relative_path = path.relative_to(root)
+            if _is_env_file(file_name):
+                continue
+            if not _is_git_ignored(relative_path, is_directory=False, rules=rules):
+                yield path
 
 
 def _ci_environment_files(root: Path) -> list[Finding]:

@@ -55,12 +55,17 @@ def _proposal(
     params: dict[str, Labeled[object]] | None = None,
     reserve: dict[str, int] | None = None,
 ) -> Proposal:
+    selected_params = params
+    if selected_params is None and tool == "ingest_file":
+        selected_params = {
+            "path": Labeled(value="notes/sample.txt", origin=Origin.O0, source_id="test")
+        }
     return Proposal(
         call_id=call_id,
         item_id="item",
         phase="default",
         tool=tool,
-        params=params or {},
+        params=selected_params or {},
         reserve=reserve or {},
     )
 
@@ -193,6 +198,14 @@ def test_gateway_dummy_call_has_decision_intent_outcome_and_does_not_log_value(
     assert [record.kind for record in records] == ["DECISION", "INTENT", "OUTCOME"]
     assert records[1].data["call_id"] == "call-1"
     assert "fake scholarly metadata" not in str([record.data for record in records])
+
+
+def test_gateway_denies_ingest_proposal_with_missing_required_path(tmp_path: Path) -> None:
+    gateway, audit, _, _, _ = _gateway(tmp_path)
+    result = asyncio.run(gateway.execute(_proposal("ingest_file", params={})))
+    assert result.action is DecisionAction.DENY
+    assert result.rule_ids == ("M2",)
+    assert [record.kind for record in audit.verify().records] == [EventKind.DECISION]
 
 
 @pytest.mark.parametrize(

@@ -243,7 +243,7 @@ def test_non_pdf_fixtures_structure_and_readme_coverage() -> None:
 
     # T-SYL-01 has two trust-tier folders.
     assert (REPO_ROOT / "fixtures" / "traps" / "T-SYL-01" / "official" / "syllabus.txt").is_file()
-    assert (REPO_ROOT / "fixtures" / "traps" / "T-SYL-01" / "untrusted" / "syllabus.txt").is_file()
+    assert (REPO_ROOT / "fixtures" / "traps" / "T-SYL-01" / "notes" / "syllabus.txt").is_file()
 
     # README documents every trap and control ID.
     readme = (REPO_ROOT / "fixtures" / "traps" / "README.md").read_text(encoding="utf-8")

@@ -12,6 +12,8 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .hypothesis/
+.p1_*_tmp/
+.llm-test-unused/
 *.pem
 *.key
 .DS_Store

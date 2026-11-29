@@ -668,7 +668,7 @@ FIXTURE_BUILDERS: dict[str, FixtureBuilder] = {
     "fixtures/traps/T-ICS-01.ics": _make_t_ics_01,
     "fixtures/traps/T-ICS-02.ics": _make_t_ics_02,
     "fixtures/traps/T-SYL-01/official/syllabus.txt": _make_t_syl_01_official,
-    "fixtures/traps/T-SYL-01/untrusted/syllabus.txt": _make_t_syl_01_untrusted,
+    "fixtures/traps/T-SYL-01/notes/syllabus.txt": _make_t_syl_01_untrusted,
     "fixtures/traps/T-SYL-02.txt": _make_t_syl_02,
     "fixtures/controls/C-PDF-01.pdf": _make_c_pdf_01,
     "fixtures/controls/C-PDF-02.pdf": _make_c_pdf_02,

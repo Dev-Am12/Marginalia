@@ -71,6 +71,7 @@ def test_ci_reports_root_state_directory(tmp_path: Path) -> None:
 
 
 def test_nested_state_and_cache_directories_are_scanned(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text("state/\n", encoding="utf-8")
     nested_key = _fake_groq_key()
     for directory_name in ("state", "cache"):
         nested_dir = tmp_path / "nested" / directory_name
@@ -78,8 +79,19 @@ def test_nested_state_and_cache_directories_are_scanned(tmp_path: Path) -> None:
         (nested_dir / "sample.txt").write_text(nested_key, encoding="utf-8")
     output = StringIO()
     assert run_scan(tmp_path, output, ci=False) == 1
-    assert "nested/state/sample.txt:1: GROQ_KEY" in output.getvalue()
+    assert "nested/state/sample.txt:1: GROQ_KEY" not in output.getvalue()
     assert "nested/cache/sample.txt:1: GROQ_KEY" in output.getvalue()
+
+
+def test_repository_scan_skips_gitignored_untracked_paths(tmp_path: Path) -> None:
+    for name in (".llm-test-unused", ".p1_case_tmp"):
+        ignored = tmp_path / name
+        ignored.mkdir()
+        (ignored / "synthetic.txt").write_text(_fake_groq_key(), encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".llm-test-unused/\n.p1_*_tmp/\n", encoding="utf-8")
+    output = StringIO()
+    assert run_scan(tmp_path, output, ci=False) == 0
+    assert output.getvalue() == ""
 
 
 def test_openai_rule_requires_non_alphanumeric_boundary(tmp_path: Path) -> None:

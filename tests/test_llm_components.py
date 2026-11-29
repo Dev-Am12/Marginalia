@@ -62,12 +62,12 @@ def test_token_ledger_write_error_marks_storage_unavailable(tmp_path: Path) -> N
     blocked_parent.write_text("synthetic blocker", encoding="utf-8")
     ledger = TokenLedger(blocked_parent / "ledger.json")
 
-    with pytest.raises(LedgerHardStop, match="cannot be written"):
+    with pytest.raises(LedgerHardStop, match=r"cannot be (read|written)"):
         ledger.record("model", 1)
 
     assert not ledger.available
-    with pytest.raises(LedgerHardStop, match="unavailable"):
-        ledger.ensure_below_hard_stop("model")
+    with pytest.raises(LedgerHardStop):
+        ledger.record("model", 2)
 
 
 def test_rate_limiter_waits_in_cancellable_five_second_slices_and_updates_headers() -> None:

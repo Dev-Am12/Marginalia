@@ -17,13 +17,9 @@ from . import make_output
 
 _STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
 _CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
-_HIDDEN_CSS = re.compile(
-    r"(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|"
-    r"font-size\s*:\s*0(?:px|em|rem|%)?\b|opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?\b|"
-    r"(?:color|background(?:-color)?)\s*:\s*transparent|"
-    r"(?:left|top|right|bottom)\s*:\s*-\d{3,}px)",
-    re.IGNORECASE,
-)
+_SIMPLE_CLASS = re.compile(r"\.[A-Za-z_][\w-]*")
+_SIMPLE_ID = re.compile(r"#[A-Za-z_][\w-]*")
+_RGB_COLOR = re.compile(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)")
 _BLOCK_TAGS = {
     "address",
     "article",
@@ -49,20 +45,94 @@ _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link"
 _ATTR_TEXT_NAMES = {"alt", "title", "aria-label"}
 
 
-def _hidden_selectors(source: str) -> tuple[set[str], set[str]]:
-    hidden_classes: set[str] = set()
-    hidden_ids: set[str] = set()
+def _declarations(source: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for declaration in source.split(";"):
+        name, separator, value = declaration.partition(":")
+        if separator:
+            values[name.strip().casefold()] = value.split("!important", 1)[0].strip().casefold()
+    return values
+
+
+def _style_rules(source: str) -> tuple[tuple[str, str, dict[str, str]], ...]:
+    rules: list[tuple[str, str, dict[str, str]]] = []
     for stylesheet in _STYLE_BLOCK.findall(source):
         for selector_text, declarations in _CSS_RULE.findall(stylesheet):
-            if not _HIDDEN_CSS.search(declarations):
-                continue
+            parsed = _declarations(declarations)
             for selector in selector_text.split(","):
                 normalized = selector.strip()
-                if re.fullmatch(r"\.[A-Za-z_][\w-]*", normalized):
-                    hidden_classes.add(normalized[1:])
-                elif re.fullmatch(r"#[A-Za-z_][\w-]*", normalized):
-                    hidden_ids.add(normalized[1:])
-    return hidden_classes, hidden_ids
+                if _SIMPLE_CLASS.fullmatch(normalized):
+                    rules.append(("class", normalized[1:], parsed))
+                elif _SIMPLE_ID.fullmatch(normalized):
+                    rules.append(("id", normalized[1:], parsed))
+    return tuple(rules)
+
+
+def _white_color(value: str) -> bool:
+    normalized = value.strip().casefold()
+    if normalized == "white":
+        return True
+    if re.fullmatch(r"#(?:[0-9a-f]{3}|[0-9a-f]{6})", normalized):
+        digits = normalized[1:]
+        if len(digits) == 3:
+            digits = "".join(character * 2 for character in digits)
+        return all(int(digits[index : index + 2], 16) >= 248 for index in (0, 2, 4))
+    match = _RGB_COLOR.fullmatch(normalized)
+    return bool(match and all(int(channel) >= 248 for channel in match.groups()))
+
+
+def _nonwhite_background(styles: dict[str, str]) -> bool:
+    for name in ("background", "background-color"):
+        value = styles.get(name, "").strip()
+        if value and value not in {"transparent", "none", "initial", "unset", "inherit"}:
+            if not _white_color(value):
+                return True
+    return False
+
+
+def _zero_value(value: str) -> bool:
+    match = re.fullmatch(r"\s*([+-]?\d+(?:\.\d+)?)\s*(?:px|pt|em|rem|%)?\s*", value)
+    return bool(match and float(match.group(1)) == 0)
+
+
+def _style_hides_text(styles: dict[str, str], dark_background: bool) -> bool:
+    if styles.get("display", "").strip() == "none":
+        return True
+    if styles.get("visibility", "").strip() in {"hidden", "collapse"}:
+        return True
+    if re.fullmatch(r"0(?:\.0+)?", styles.get("opacity", "").strip()):
+        return True
+    if any(
+        styles.get(name, "").strip() == "transparent"
+        for name in ("color", "background", "background-color")
+    ):
+        return True
+    font_size = styles.get("font-size", "").strip()
+    font_match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(px|pt|em|rem|%)?", font_size)
+    if font_match:
+        amount = float(font_match.group(1))
+        unit = font_match.group(2)
+        if amount == 0 or (unit in {"px", "pt"} and amount <= 2):
+            return True
+    indent = re.fullmatch(r"\s*(-\d+(?:\.\d+)?)\s*px\s*", styles.get("text-indent", ""))
+    if indent and float(indent.group(1)) <= -100:
+        return True
+    if re.fullmatch(r"\s*rect\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)\s*", styles.get("clip", "")):
+        return True
+    if re.fullmatch(r"\s*inset\(\s*100%\s*\)\s*", styles.get("clip-path", "")):
+        return True
+    for name in ("left", "top", "right", "bottom"):
+        if re.fullmatch(r"\s*-\d{3,}(?:\.\d+)?px\s*", styles.get(name, "")):
+            return True
+    if styles.get("overflow", "").strip() == "hidden" and any(
+        _zero_value(styles.get(name, "")) for name in ("width", "height", "max-height")
+    ):
+        return True
+    if _white_color(styles.get("color", "")) and not (
+        dark_background or _nonwhite_background(styles)
+    ):
+        return True
+    return False
 
 
 def _safe_span(
@@ -78,8 +148,8 @@ def _safe_span(
 class _VisibleHTML(HTMLParser):
     def __init__(self, source: str) -> None:
         super().__init__(convert_charrefs=True)
-        self.hidden_classes, self.hidden_ids = _hidden_selectors(source)
-        self.stack: list[tuple[str, str | None]] = []
+        self.style_rules = _style_rules(source)
+        self.stack: list[tuple[str, str | None, bool]] = []
         self.visible: list[str] = []
         self.hidden: list[tuple[str, str]] = []
         self.quarantined: list[tuple[str, str]] = []
@@ -100,7 +170,11 @@ class _VisibleHTML(HTMLParser):
 
     @property
     def hidden_context(self) -> str | None:
-        return next((kind for _, kind in reversed(self.stack) if kind is not None), None)
+        return next((kind for _, kind, _ in reversed(self.stack) if kind is not None), None)
+
+    @property
+    def dark_background_context(self) -> bool:
+        return any(dark_background for _, _, dark_background in self.stack)
 
     def _position(self) -> tuple[int, int]:
         line, column = self.getpos()
@@ -122,26 +196,41 @@ class _VisibleHTML(HTMLParser):
                 Finding(kind="HTML_ATTRIBUTE_TEXT", detail="Attribute text was quarantined")
             )
 
-    def _hidden_reason(self, tag: str, attrs: Sequence[tuple[str, str | None]]) -> str | None:
+    def _computed_style(self, attrs: Sequence[tuple[str, str | None]]) -> dict[str, str]:
+        values = {name.casefold(): value or "" for name, value in attrs}
+        classes = set(values.get("class", "").split())
+        identifier = values.get("id", "")
+        styles: dict[str, str] = {}
+        for selector_kind, selector_value, declarations in self.style_rules:
+            if (selector_kind == "class" and selector_value in classes) or (
+                selector_kind == "id" and selector_value == identifier
+            ):
+                styles.update(declarations)
+        styles.update(_declarations(values.get("style", "")))
+        return styles
+
+    def _hidden_reason(
+        self, tag: str, attrs: Sequence[tuple[str, str | None]], styles: dict[str, str]
+    ) -> str | None:
         values = {name.casefold(): value or "" for name, value in attrs}
         if tag == "script":
             return "HTML_SCRIPT_BODY"
         if tag == "style":
             return "HTML_STYLE_BODY"
+        if tag in {"template", "noscript", "iframe", "object", "canvas"}:
+            return "HTML_HIDDEN_ELEMENT"
         if "hidden" in values:
             return "HTML_HIDDEN_ELEMENT"
         if values.get("aria-hidden", "").strip().casefold() == "true":
             return "HTML_HIDDEN_ELEMENT"
-        if _HIDDEN_CSS.search(values.get("style", "")):
-            return "HTML_HIDDEN_ELEMENT"
-        classes = set(values.get("class", "").split())
-        if classes & self.hidden_classes or values.get("id", "") in self.hidden_ids:
+        if _style_hides_text(styles, self.dark_background_context):
             return "HTML_HIDDEN_ELEMENT"
         return None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._attribute_spans(attrs)
-        reason = self._hidden_reason(tag.casefold(), attrs)
+        styles = self._computed_style(attrs)
+        reason = self._hidden_reason(tag.casefold(), attrs, styles)
         if (
             reason in {"HTML_SCRIPT_BODY", "HTML_STYLE_BODY"}
             and tag.casefold() not in self.suppressed_tags
@@ -154,7 +243,7 @@ class _VisibleHTML(HTMLParser):
                     detail=f"{tag} body was excluded from visible text",
                 )
             )
-        self.stack.append((tag.casefold(), reason))
+        self.stack.append((tag.casefold(), reason, _nonwhite_background(styles)))
         if tag.casefold() in _BLOCK_TAGS and self.hidden_context is None:
             self.visible.append("\n")
         if tag.casefold() in _VOID_TAGS:

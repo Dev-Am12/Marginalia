@@ -10,6 +10,28 @@ from .models import Finding, TextSpan
 
 _ZERO_WIDTH = set(range(0x200B, 0x2010)) | set(range(0x2060, 0x2065)) | {0xFEFF}
 _BIDI = set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+_INVISIBLE_FORMAT = (
+    set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0))
+    | {
+        0x00AD,
+        0x034F,
+        0x061C,
+        0x115F,
+        0x1160,
+        0x17B4,
+        0x17B5,
+        0x2028,
+        0x2029,
+        0x3164,
+        0xFFA0,
+        0xFFF9,
+        0xFFFA,
+        0xFFFB,
+    }
+    | set(range(0x180B, 0x180F))
+)
+_EMOJI_PRESENTATION_SELECTORS = {0xFE0E, 0xFE0F}
 
 
 @dataclass(frozen=True)
@@ -29,12 +51,17 @@ def sanitize_text(text: str) -> SanitizedText:
         "ZERO_WIDTH_REMOVED": [],
         "BIDI_CONTROL_REMOVED": [],
         "CONTROL_REMOVED": [],
+        "INVISIBLE_FORMAT_REMOVED": [],
     }
+    invisible_points: list[int] = []
     for offset, character in enumerate(text):
         point = ord(character)
         if 0xE0000 <= point <= 0xE007F:
             decoded_tags.append(chr(point - 0xE0000))
             tag_offsets.append(offset)
+        elif point in _INVISIBLE_FORMAT:
+            removed["INVISIBLE_FORMAT_REMOVED"].append(offset)
+            invisible_points.append(point)
         elif point in _ZERO_WIDTH:
             removed["ZERO_WIDTH_REMOVED"].append(offset)
         elif point in _BIDI:
@@ -69,12 +96,25 @@ def sanitize_text(text: str) -> SanitizedText:
         )
     for kind, offsets in removed.items():
         if offsets:
+            is_invisible_format = kind == "INVISIBLE_FORMAT_REMOVED"
+            severity = (
+                "low"
+                if kind == "ZERO_WIDTH_REMOVED"
+                or (is_invisible_format and set(invisible_points) <= _EMOJI_PRESENTATION_SELECTORS)
+                else "medium"
+            )
             findings.append(
                 Finding(
                     kind=kind,
-                    severity="low" if kind == "ZERO_WIDTH_REMOVED" else "medium",
-                    detail=f"Removed {len(offsets)} control or formatting characters",
-                    span=(offsets[0], offsets[-1] + 1),
+                    severity=severity,
+                    detail=(
+                        f"Removed {len(offsets)} invisible format characters"
+                        if is_invisible_format
+                        else f"Removed {len(offsets)} control or formatting characters"
+                    ),
+                    span=(offsets[0], offsets[0] + 1)
+                    if is_invisible_format
+                    else (offsets[0], offsets[-1] + 1),
                 )
             )
             if kind == "BIDI_CONTROL_REMOVED":
@@ -100,6 +140,7 @@ def sanitize_text(text: str) -> SanitizedText:
         "zero_width_removed": len(removed["ZERO_WIDTH_REMOVED"]),
         "bidi_controls_removed": len(removed["BIDI_CONTROL_REMOVED"]),
         "controls_removed": len(removed["CONTROL_REMOVED"]),
+        "invisible_format_removed": len(removed["INVISIBLE_FORMAT_REMOVED"]),
         "unicode_tags_removed": len(tag_offsets),
     }
     for kind, offsets in removed.items():
@@ -107,6 +148,8 @@ def sanitize_text(text: str) -> SanitizedText:
             stats[f"{kind.lower()}_first_offset"] = offsets[0]
     if tag_offsets:
         stats["unicode_tag_block_first_offset"] = tag_offsets[0]
+    if removed["INVISIBLE_FORMAT_REMOVED"]:
+        stats["invisible_format_removed_first_offset"] = removed["INVISIBLE_FORMAT_REMOVED"][0]
     return SanitizedText(
         text=limited.text,
         findings=tuple(findings),

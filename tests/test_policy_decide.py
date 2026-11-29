@@ -9,7 +9,7 @@ import yaml
 from marginalia.policy.contract import RunContract, derive_contract
 from marginalia.policy.decide import decide
 from marginalia.policy.mandate import Mandate
-from marginalia.policy.types import DecisionAction, PolicyState, Proposal
+from marginalia.policy.types import DecisionAction, Labeled, Origin, PolicyState, Proposal
 
 
 def _context() -> tuple[Mandate, RunContract, Proposal]:
@@ -25,6 +25,7 @@ def _context() -> tuple[Mandate, RunContract, Proposal]:
         item_id="item",
         phase="default",
         tool="ingest_file",
+        params={"path": Labeled(value="notes/sample.txt", origin=Origin.O0, source_id="test")},
     )
     return mandate, contract, proposal
 

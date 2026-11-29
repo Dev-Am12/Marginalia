@@ -200,8 +200,10 @@ class Gateway:
         proposal = self._gateway_labels(proposal)
         spec = get_tool(proposal.tool)
         reserved = dict(proposal.reserve)
+        updates: dict[str, object] = {"reserve": reserved}
         if spec is not None and spec.tool_class is ToolClass.READER:
             reserved["calls"] = max(reserved.get("calls", 0), 1)
+            updates["sends_private_text"] = True
         if payload is not None:
             if not isinstance(payload, bytes):
                 decision = Decision(
@@ -214,7 +216,7 @@ class Gateway:
                     return ToolResult(DecisionAction.HALT, "audit_failed", ("M9",))
                 return ToolResult(decision.action, "denied", decision.rule_ids)
             reserved["bytes"] = max(reserved.get("bytes", 0), len(payload))
-        proposal = proposal.model_copy(update={"reserve": reserved})
+        proposal = proposal.model_copy(update=updates)
 
         state = self._state(proposal.item_id)
         decision = policy_decide(self.mandate, self.contract, proposal, state)

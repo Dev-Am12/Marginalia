@@ -27,9 +27,20 @@ DEADLINE_USER_PROMPT_TEMPLATE: Final[str] = (
 )
 
 
+def neutralize_delimiters(text: str) -> str:
+    """Replace '<<<' and '>>>' with '<<' and '>>' so document text cannot forge delimiters."""
+    cleaned = text
+    while "<<<" in cleaned:
+        cleaned = cleaned.replace("<<<", "<<")
+    while ">>>" in cleaned:
+        cleaned = cleaned.replace(">>>", ">>")
+    return cleaned
+
+
 def build_deadline_messages(blob_id: str, chunk_text: str) -> tuple[LLMMessage, ...]:
     """Build deterministic system/user messages wrapping only blob_id and chunk_text."""
-    user_content = DEADLINE_USER_PROMPT_TEMPLATE.format(blob_id=blob_id, chunk_text=chunk_text)
+    safe_chunk = neutralize_delimiters(chunk_text)
+    user_content = DEADLINE_USER_PROMPT_TEMPLATE.format(blob_id=blob_id, chunk_text=safe_chunk)
     return (
         LLMMessage(role="system", content=DEADLINE_READER_SYSTEM_PROMPT),
         LLMMessage(role="user", content=user_content),

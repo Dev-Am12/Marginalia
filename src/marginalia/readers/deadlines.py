@@ -18,8 +18,9 @@ from marginalia.policy.mandate import Mandate
 from marginalia.policy.types import FrozenModel
 from marginalia.skills.deadlines.models import DeadlineEvent, DeadlineKind, TrustTier
 
-from .prompts import build_deadline_messages
-from .quotes import find_quote, normalize_document_text
+from .privacy import prepare_remote_text
+from .prompts import build_deadline_messages, neutralize_delimiters
+from .quotes import find_quote, normalize_document_text, quote_matches_date
 from .schemas import DeadlineCandidateRaw, DeadlineExtractionResponse
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHUNK_CHARS = 8_000
 DEFAULT_OVERLAP_LINES = 3
 
-DeferCode = Literal["quote_not_found", "outside_term", "bad_date", "extraction_failed"]
+DeferCode = Literal[
+    "quote_not_found",
+    "outside_term",
+    "bad_date",
+    "date_not_in_quote",
+    "extraction_failed",
+]
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
@@ -160,7 +167,8 @@ async def extract_deadlines(
     overlap_lines: int = DEFAULT_OVERLAP_LINES,
 ) -> DeadlineExtractionResult:
     """Chunk sanitized text, call LLMClient per chunk, and validate all candidates in code."""
-    doc_text = blob.text.value
+    prepared = prepare_remote_text(blob.text.value, mandate.privacy.remote_llm_private_text)
+    doc_text = neutralize_delimiters(prepared.text)
     chunks = chunk_document_text(doc_text, max_chars=chunk_chars, overlap_lines=overlap_lines)
     if not chunks:
         return DeadlineExtractionResult(blob_id=blob.blob_id, chunks_processed=0)
@@ -255,6 +263,18 @@ async def extract_deadlines(
             defer = DeadlineDefer(
                 code="outside_term",
                 reason=f"due date {due_date.isoformat()} outside mandate term window",
+                source_doc=blob.blob_id,
+                chunk_index=chunk_index,
+                candidate=candidate,
+            )
+            defers.append(defer)
+            await _log_defer(audit, defer)
+            continue
+
+        if not quote_matches_date(candidate.quote, due_date):
+            defer = DeadlineDefer(
+                code="date_not_in_quote",
+                reason=f"due date {due_date.isoformat()} not found in verified quote",
                 source_doc=blob.blob_id,
                 chunk_index=chunk_index,
                 candidate=candidate,

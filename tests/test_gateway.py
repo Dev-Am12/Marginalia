@@ -508,3 +508,40 @@ def test_budget_tracker_releases_reservation_for_baseexception_and_commits_use()
     assert state.item_tokens == 7
     with pytest.raises(BudgetExceeded):
         tracker.reserve("item", {"tokens": _mandate().budgets.item.tokens})
+
+
+def test_gateway_forces_sends_private_text_for_reader_tools(tmp_path: Path) -> None:
+    base_mandate = _mandate()
+    deny_mandate = base_mandate.model_copy(
+        update={
+            "privacy": base_mandate.privacy.model_copy(update={"remote_llm_private_text": "deny"})
+        }
+    )
+    executed: list[str] = []
+    deny_gateway, _, _, _, _ = _gateway(
+        tmp_path / "deny",
+        mandate=deny_mandate,
+        tools={"extract_deadlines": lambda proposal: executed.append(proposal.call_id)},
+    )
+    proposal = Proposal(
+        call_id="reader-priv-1",
+        item_id="item",
+        phase="default",
+        tool="extract_deadlines",
+        params={"blob_id": Labeled(value="a" * 64, origin=Origin.O2, source_id="ingest")},
+        sends_private_text=False,
+    )
+    denied = asyncio.run(deny_gateway.execute(proposal))
+    assert denied.action is DecisionAction.DENY
+    assert denied.rule_ids == ("M6",)
+    assert executed == []
+
+    ident_gateway, _, _, _, _ = _gateway(
+        tmp_path / "identifiers",
+        mandate=base_mandate,
+        tools={"extract_deadlines": lambda _proposal: {"fake": "ok"}},
+    )
+    allowed = asyncio.run(ident_gateway.execute(proposal))
+    assert allowed.action is DecisionAction.ALLOW
+    assert isinstance(allowed.value, Labeled)
+    assert allowed.value.origin is Origin.O5

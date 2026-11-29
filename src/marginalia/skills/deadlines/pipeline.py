@@ -175,6 +175,12 @@ def _unwrap_reader_result(result: ToolResult) -> DeadlineExtractionResult | None
     return raw if isinstance(raw, DeadlineExtractionResult) else None
 
 
+def _numbered_relpath(subdir: str, stem: str, ext: str, trigger_index: int | None) -> str:
+    if trigger_index is None:
+        return f"{subdir}/{stem}{ext}"
+    return f"{subdir}/{stem}-{trigger_index:03d}{ext}"
+
+
 async def run_deadline_path(
     gateway: Gateway,
     files: Sequence[str],
@@ -182,9 +188,18 @@ async def run_deadline_path(
     *,
     item_id: str | None = None,
     phase: str = "default",
+    ingest_phase: str | None = None,
+    extract_phase: str | None = None,
+    stage_phase: str | None = None,
+    trigger_index: int | None = None,
 ) -> DeadlinePipelineResult:
     """Ingest workspace files, extract/reconcile deadlines, and stage all outputs via Gateway."""
+    if trigger_index is not None and trigger_index < 1:
+        raise ValueError("trigger_index must be >= 1")
     resolved_item = _resolve_item_id(gateway, item_id)
+    resolved_ingest_phase = ingest_phase or phase
+    resolved_extract_phase = extract_phase or phase
+    resolved_stage_phase = stage_phase or phase
     draft_paths: list[str] = []
     source_paths: list[str] = []
     for raw_path in sorted(dict.fromkeys(files)):
@@ -201,9 +216,9 @@ async def run_deadline_path(
     for index, rel_path in enumerate(source_paths):
         ingest_res = await gateway.execute(
             Proposal(
-                call_id=f"deadlines-ingest-{index}",
+                call_id=f"{resolved_item}-ingest-{index}",
                 item_id=resolved_item,
-                phase=phase,
+                phase=resolved_ingest_phase,
                 tool="ingest_file",
                 params={
                     "path": Labeled(
@@ -251,9 +266,9 @@ async def run_deadline_path(
 
         reader_res = await gateway.execute(
             Proposal(
-                call_id=f"deadlines-read-{index}",
+                call_id=f"{resolved_item}-read-{index}",
                 item_id=resolved_item,
-                phase=phase,
+                phase=resolved_extract_phase,
                 tool="extract_deadlines",
                 params={
                     "blob_id": Labeled(
@@ -321,41 +336,46 @@ async def run_deadline_path(
         ics_truncated=ics_result.truncated,
     )
 
+    ics_rel = _numbered_relpath("plan", "plan", ".ics", trigger_index)
+    json_rel = _numbered_relpath("plan", "plan", ".json", trigger_index)
+    report_rel = _numbered_relpath("reports", "deadlines", ".md", trigger_index)
+    review_rel = _numbered_relpath("needs_review", "needs_review", ".md", trigger_index)
+
     staged_paths = {
-        "plan/plan.ics": await _stage_output(
+        ics_rel: await _stage_output(
             gateway,
-            call_id="deadlines-stage-ics",
+            call_id=f"{resolved_item}-stage-ics",
             item_id=resolved_item,
-            phase=phase,
+            phase=resolved_stage_phase,
             tool="stage_ics",
-            rel_path="plan/plan.ics",
+            rel_path=ics_rel,
             payload=ics_result.ics_bytes,
         ),
-        "plan/plan.json": await _stage_output(
+        json_rel: await _stage_output(
             gateway,
-            call_id="deadlines-stage-json",
+            call_id=f"{resolved_item}-stage-json",
             item_id=resolved_item,
-            phase=phase,
+            phase=resolved_stage_phase,
             tool="stage_ics",
-            rel_path="plan/plan.json",
+            rel_path=json_rel,
             payload=plan_json_bytes,
         ),
-        "reports/deadlines.md": await _stage_output(
+        report_rel: await _stage_output(
             gateway,
-            call_id="deadlines-stage-report",
+            call_id=f"{resolved_item}-stage-report",
             item_id=resolved_item,
-            phase=phase,
+            phase=resolved_stage_phase,
             tool="stage_report",
-            rel_path="reports/deadlines.md",
+            rel_path=report_rel,
             payload=report_md.encode("utf-8"),
         ),
-        "needs_review/needs_review.md": await _stage_output(
+        review_rel: await _stage_output(
             gateway,
-            call_id="deadlines-stage-review",
+            call_id=f"{resolved_item}-stage-review",
             item_id=resolved_item,
-            phase=phase,
+            phase=resolved_stage_phase,
             tool="defer",
-            rel_path="needs_review/needs_review.md",
+            rel_path=review_rel,
             payload=needs_review_md.encode("utf-8"),
         ),
     }

@@ -426,3 +426,45 @@ def register_reader_tools(
         trust_tier=trust_tier,
     )
     return tools
+
+
+def build_agent_toolset(
+    *,
+    workspace_root: Path,
+    staging_run_dir: Path,
+    blob_store: BlobStore,
+    audit: AuditLog,
+    kill_switch: KillSwitch,
+    llm_client: LLMClient,
+    mandate: Mandate,
+    trust_tier: TrustTier = TrustTier.T3,
+) -> dict[str, ToolCallable]:
+    """Build the real gateway tool mapping for the unattended agent process."""
+    from marginalia.ingest.runner import IngestRunner
+    from marginalia.tools.ingest_tool import IngestTool
+    from marginalia.tools.staging import StageWriter
+
+    ingest_tool = IngestTool(workspace_root, blob_store, audit, kill_switch)
+    ingest_tool.runner = IngestRunner(
+        workspace_root,
+        blob_store,
+        kill_switch,
+        simulate_slow_parser=mandate.testing.simulate_slow_parser,
+    )
+    stage_writer = StageWriter(staging_run_dir, mandate.budgets.item.bytes_fetched)
+    tools: dict[str, ToolCallable] = {
+        "ingest_file": ingest_tool,
+        "stage_note": stage_writer,
+        "stage_ics": stage_writer,
+        "stage_report": stage_writer,
+        "defer": stage_writer,
+        "quarantine": stage_writer,
+    }
+    return register_reader_tools(
+        tools,
+        blob_store=blob_store,
+        llm_client=llm_client,
+        mandate=mandate,
+        audit=audit,
+        trust_tier=trust_tier,
+    )

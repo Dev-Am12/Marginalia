@@ -1,7 +1,10 @@
 """Command-line entry point for Marginalia."""
 
+from __future__ import annotations
+
 import argparse
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 
 from marginalia import __version__
@@ -12,19 +15,71 @@ def _run_ingest(path: str, as_json: bool, mandate_path: Path | None = None) -> i
     return run_ingest(path, as_json, mandate_path)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Handle the version and local hijack commands."""
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="marginalia")
     parser.add_argument("--version", action="store_true", help="show the installed version")
     commands = parser.add_subparsers(dest="command")
+
     hijack = commands.add_parser("hijack", help="run local policy attack demonstrations")
     hijack_commands = hijack.add_subparsers(dest="hijack_command", required=True)
     attack = hijack_commands.add_parser("attack", help="submit built-in hostile proposals")
     attack.add_argument("--all", action="store_true", required=True, dest="all_attacks")
     attack.add_argument("--json", action="store_true", help="emit JSON rows")
+
     ingest = commands.add_parser("ingest", help="sanitize one workspace document")
     ingest.add_argument("path", help="relative path beneath the configured workspace")
     ingest.add_argument("--json", action="store_true", help="emit a JSON ingest result")
+
+    run_cmd = commands.add_parser("run", help="start a supervised Marginalia run")
+    run_cmd.add_argument("--workspace", required=True, type=Path, help="workspace directory")
+    run_cmd.add_argument("--watch", action="store_true", help="watch workspace for changes")
+    run_cmd.add_argument(
+        "--llm-mode",
+        choices=("replay", "live", "record"),
+        default="replay",
+        help="LLM execution mode",
+    )
+    run_cmd.add_argument(
+        "--as-of", type=str, default=None, help="deterministic UTC date YYYY-MM-DD"
+    )
+    run_cmd.add_argument(
+        "--mandate",
+        type=Path,
+        default=Path("mandate.example.yaml"),
+        help="mandate YAML path",
+    )
+    run_cmd.add_argument("--state-dir", type=Path, default=None, help="state directory")
+    run_cmd.add_argument("--no-tui", action="store_true", help="disable live TUI/status loop")
+
+    kill_cmd = commands.add_parser("kill", help="request cooperative/forced stop via STOP file")
+    kill_cmd.add_argument("--state-dir", type=Path, default=Path("state"), help="state directory")
+    kill_cmd.add_argument("--source", type=str, default=None, help="operator source label")
+
+    reset_cmd = commands.add_parser("reset", help="clear KILLED.latch and STOP markers")
+    reset_cmd.add_argument("--state-dir", type=Path, default=Path("state"), help="state directory")
+
+    verify_cmd = commands.add_parser("verify", help="verify an audit chain and optional anchor")
+    verify_cmd.add_argument("chain", type=Path, help="audit chain JSONL path")
+    verify_cmd.add_argument("--anchor", type=Path, default=None, help="audit anchor JSON path")
+    verify_cmd.add_argument(
+        "--expect-head",
+        type=str,
+        default=None,
+        help="expected chain head SHA-256 hash",
+    )
+
+    explain_cmd = commands.add_parser(
+        "explain", help="print a sanitized timeline from an audit log"
+    )
+    explain_cmd.add_argument("chain", type=Path, help="audit chain JSONL path")
+    explain_cmd.add_argument("--anchor", type=Path, default=None, help="audit anchor JSON path")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch CLI subcommands and top-level options."""
+    parser = _build_parser()
     arguments = parser.parse_args(argv)
     if arguments.version:
         print(f"marginalia {__version__}")
@@ -35,6 +90,39 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_hijack(as_json=arguments.json)
     if arguments.command == "ingest":
         return _run_ingest(arguments.path, arguments.json)
+    if arguments.command == "run":
+        if arguments.as_of is not None:
+            try:
+                date.fromisoformat(arguments.as_of)
+            except ValueError:
+                parser.error("--as-of must be an ISO date YYYY-MM-DD")
+        from marginalia.launcher.run import run_launcher
+
+        return run_launcher(
+            workspace=arguments.workspace,
+            watch=bool(arguments.watch),
+            llm_mode=arguments.llm_mode,
+            as_of=arguments.as_of,
+            mandate_path=arguments.mandate,
+            state_dir=arguments.state_dir,
+            no_tui=bool(arguments.no_tui),
+        )
+    if arguments.command == "kill":
+        from marginalia.cli.kill import run_kill
+
+        return run_kill(arguments.state_dir, arguments.source)
+    if arguments.command == "reset":
+        from marginalia.cli.kill import run_reset
+
+        return run_reset(arguments.state_dir)
+    if arguments.command == "verify":
+        from marginalia.cli.verify import run_verify
+
+        return run_verify(arguments.chain, arguments.anchor, arguments.expect_head)
+    if arguments.command == "explain":
+        from marginalia.cli.explain import run_explain
+
+        return run_explain(arguments.chain, arguments.anchor)
     parser.print_help()
     return 0
 

@@ -205,7 +205,11 @@ def check_global_safety(root: Path) -> list[str]:
     source_root = root / "src" / "marginalia"
     for path in _python_files(source_root):
         relative = path.relative_to(source_root)
-        approved_subprocess = bool(relative.parts) and relative.parts[0] in {"supervisor", "ingest"}
+        approved_subprocess = bool(relative.parts) and relative.parts[0] in {
+            "supervisor",
+            "ingest",
+            "launcher",
+        }
         approved_killpg = bool(relative.parts) and relative.parts[0] == "supervisor"
         relative_path = path.relative_to(root).as_posix()
         try:
@@ -461,9 +465,11 @@ def test_global_checker_rejects_typed_pass_only_handlers(tmp_path: Path) -> None
 def test_subprocess_is_allowed_only_in_first_package_path_part(tmp_path: Path) -> None:
     _write_module(tmp_path, "src/marginalia/other/supervisor/bad.py", "import subprocess\n")
     _write_module(tmp_path, "src/marginalia/supervisor/allowed.py", "import subprocess\n")
+    _write_module(tmp_path, "src/marginalia/launcher/allowed.py", "import subprocess\n")
     violations = check_global_safety(tmp_path)
     assert any("other/supervisor/bad.py" in error for error in violations)
     assert not any("supervisor/allowed.py" in error for error in violations)
+    assert not any("launcher/allowed.py" in error for error in violations)
 
 
 def test_killpg_allowed_only_in_supervisor(tmp_path: Path) -> None:

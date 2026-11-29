@@ -206,6 +206,7 @@ def check_global_safety(root: Path) -> list[str]:
     for path in _python_files(source_root):
         relative = path.relative_to(source_root)
         approved_subprocess = bool(relative.parts) and relative.parts[0] in {"supervisor", "ingest"}
+        approved_killpg = bool(relative.parts) and relative.parts[0] == "supervisor"
         relative_path = path.relative_to(root).as_posix()
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -235,6 +236,11 @@ def check_global_safety(root: Path) -> list[str]:
                             violations.append(
                                 f"{relative_path}:{node.lineno}: forbidden os.{alias.name} import"
                             )
+                        if alias.name == "killpg" and not approved_killpg:
+                            violations.append(
+                                f"{relative_path}:{node.lineno}: os.killpg import outside "
+                                "supervisor package"
+                            )
             elif isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec"}:
                     violations.append(
@@ -245,6 +251,48 @@ def check_global_safety(root: Path) -> list[str]:
                         violations.append(
                             f"{relative_path}:{node.lineno}: forbidden os.{node.func.attr}"
                         )
+                # Detect os.killpg() calls / attribute accesses outside supervisor/.
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "killpg":
+                    if not approved_killpg:
+                        violations.append(
+                            f"{relative_path}:{node.lineno}: os.killpg call outside "
+                            "supervisor package"
+                        )
+                # Detect getattr-based killpg usage outside supervisor/.
+                if (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr"
+                    and len(node.args) >= 2
+                ):
+                    second_arg = node.args[1]
+                    if isinstance(second_arg, ast.Constant) and second_arg.value == "killpg":
+                        if not approved_killpg:
+                            violations.append(
+                                f"{relative_path}:{node.lineno}: killpg via getattr outside "
+                                "supervisor package"
+                            )
+                # Also detect string-based killpg lookups: getattr(os, "kill" + "pg").
+                if (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr"
+                    and len(node.args) >= 2
+                ):
+                    second_arg = node.args[1]
+                    if isinstance(second_arg, ast.BinOp) and isinstance(second_arg.op, ast.Add):
+                        left = second_arg.left
+                        right = second_arg.right
+                        if (
+                            isinstance(left, ast.Constant)
+                            and isinstance(right, ast.Constant)
+                            and isinstance(left.value, str)
+                            and isinstance(right.value, str)
+                            and left.value + right.value == "killpg"
+                            and not approved_killpg
+                        ):
+                            violations.append(
+                                f"{relative_path}:{node.lineno}: killpg via getattr outside "
+                                "supervisor package"
+                            )
                 if any(
                     keyword.arg == "shell"
                     and isinstance(keyword.value, ast.Constant)
@@ -252,6 +300,12 @@ def check_global_safety(root: Path) -> list[str]:
                     for keyword in node.keywords
                 ):
                     violations.append(f"{relative_path}:{node.lineno}: forbidden shell=True")
+            elif isinstance(node, ast.Attribute) and node.attr == "killpg":
+                if not approved_killpg:
+                    violations.append(
+                        f"{relative_path}:{node.lineno}: os.killpg attribute access outside "
+                        "supervisor package"
+                    )
             elif isinstance(node, ast.ExceptHandler):
                 if node.type is None:
                     violations.append(f"{relative_path}:{node.lineno}: forbidden bare except")
@@ -410,6 +464,59 @@ def test_subprocess_is_allowed_only_in_first_package_path_part(tmp_path: Path) -
     violations = check_global_safety(tmp_path)
     assert any("other/supervisor/bad.py" in error for error in violations)
     assert not any("supervisor/allowed.py" in error for error in violations)
+
+
+def test_killpg_allowed_only_in_supervisor(tmp_path: Path) -> None:
+    """Mutation test: os.killpg usage outside supervisor/ is rejected."""
+    # Direct os.killpg call outside supervisor/ — rejected.
+    _write_module(
+        tmp_path,
+        "src/marginalia/other.py",
+        "import os\nos.killpg(42, 9)\n",
+    )
+    violations = check_global_safety(tmp_path)
+    assert any("os.killpg call outside supervisor" in error for error in violations)
+
+    # from os import killpg outside supervisor/ — rejected.
+    root2 = tmp_path / "from_import"
+    _write_module(
+        root2,
+        "src/marginalia/other.py",
+        "from os import killpg\n",
+    )
+    violations2 = check_global_safety(root2)
+    assert any("os.killpg import outside supervisor" in error for error in violations2)
+
+    # getattr(os, "killpg") outside supervisor/ — rejected.
+    root3 = tmp_path / "getattr_literal"
+    _write_module(
+        root3,
+        "src/marginalia/gateway/bad.py",
+        'import os\ngetattr(os, "killpg")(42, 9)\n',
+    )
+    violations3 = check_global_safety(root3)
+    assert any("killpg via getattr outside supervisor" in error for error in violations3)
+
+    # getattr(os, "kill" + "pg") outside supervisor/ — rejected.
+    root4 = tmp_path / "getattr_concat"
+    _write_module(
+        root4,
+        "src/marginalia/ingest/bad.py",
+        'import os\ngetattr(os, "kill" + "pg")(42, 9)\n',
+    )
+    violations4 = check_global_safety(root4)
+    assert any("killpg via getattr outside supervisor" in error for error in violations4)
+
+
+def test_killpg_allowed_inside_supervisor(tmp_path: Path) -> None:
+    """Positive case: killpg usage inside supervisor/ is allowed."""
+    _write_module(
+        tmp_path,
+        "src/marginalia/supervisor/procs.py",
+        'import os\ngetattr(os, "kill" + "pg")(42, 9)\n',
+    )
+    violations = check_global_safety(tmp_path)
+    assert not any("killpg" in error for error in violations)
 
 
 def test_real_repository_passes_every_boundary_checker() -> None:

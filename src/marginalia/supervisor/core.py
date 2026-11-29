@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -29,9 +29,21 @@ class SupervisorConfig:
     anchor_path: Path
     stop_poll_ms: int = 100
     hard_kill_after_s: float = 3.0
-    wedge_s: float = 5.0
+    wedge_s: float = 10.0
     deadline_s: float | None = None
     startup_grace_s: float = 15.0
+    _wall_clock: Callable[[], float] = field(default=time.time, repr=False)
+    _mono_clock: Callable[[], float] = field(default=time.monotonic, repr=False)
+    _sleep: Callable[[float], None] = field(default=time.sleep, repr=False)
+
+
+@dataclass(frozen=True)
+class StopInfo:
+    """Parsed contents of a STOP marker (JSON or legacy plain-text)."""
+
+    ts_ns: int | None
+    trigger: str
+    source: str | None = None
 
 
 def _timestamp() -> str:
@@ -90,10 +102,56 @@ def _append_sweep_note(config: SupervisorConfig, leftovers: bool | None) -> None
         return
 
 
-def _write_stop(state_dir: Path, trigger: str) -> None:
+def write_stop(
+    state_dir: Path,
+    trigger: str,
+    source: str = "supervisor",
+    *,
+    ts_ns: int | None = None,
+) -> None:
+    """Atomically write a JSON STOP file with nanosecond timestamp.
+
+    Public helper so ``marginalia kill`` and the monitor can also write it.
+    """
     stop_path = state_dir / "STOP"
     if not stop_path.exists():
-        _atomic_json(stop_path, {"trigger": trigger, "ts": _timestamp()})
+        _atomic_json(
+            stop_path,
+            {
+                "ts_ns": time.time_ns() if ts_ns is None else ts_ns,
+                "trigger": trigger,
+                "source": source,
+            },
+        )
+
+
+def parse_stop(state_dir: Path) -> StopInfo | None:
+    """Read a STOP file and return ``StopInfo``, or ``None`` if absent.
+
+    Accepts both the new JSON ``{"ts_ns": int, "trigger": str, "source": str}``
+    and the legacy plain-text ``stop`` sentinel.  Corrupt JSON is treated as
+    legacy (plain) text.
+    """
+    stop_path = state_dir / "STOP"
+    try:
+        raw = stop_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError):
+        return StopInfo(ts_ns=None, trigger="stop_file", source=None)
+    try:
+        value = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return StopInfo(ts_ns=None, trigger="stop_file", source=None)
+    if not isinstance(value, dict):
+        return StopInfo(ts_ns=None, trigger="stop_file", source=None)
+    raw_ts = value.get("ts_ns")
+    ts_ns = raw_ts if type(raw_ts) is int else None
+    raw_trigger = value.get("trigger")
+    trigger = raw_trigger if isinstance(raw_trigger, str) and raw_trigger else "stop_file"
+    raw_source = value.get("source")
+    source = raw_source if isinstance(raw_source, str) else None
+    return StopInfo(ts_ns=ts_ns, trigger=trigger, source=source)
 
 
 def _install_signal_handlers() -> tuple[dict[int, object], list[bool]]:
@@ -193,8 +251,9 @@ def _latch(
     exit_code: int,
     process: subprocess.Popen[bytes],
     job: procs.JobObject | None,
+    hard_path: bool = False,
 ) -> None:
-    latency_ms = int((time.monotonic() - started_at) * 1000)
+    latency_ms = max(0, int((config._mono_clock() - started_at) * 1000))
     _atomic_json(
         config.state_dir / "KILLED.latch",
         {
@@ -202,6 +261,7 @@ def _latch(
             "ts": _timestamp(),
             "forced": forced,
             "kill_latency_ms": latency_ms,
+            "hard_path": hard_path,
             "agent_exit_code": exit_code,
         },
     )
@@ -217,12 +277,31 @@ def _latch(
     )
 
 
+def _send_kill_message(process: subprocess.Popen[bytes], trigger: str) -> None:
+    """Write ``KILL <trigger>\\n`` to the agent's stdin pipe, then close it."""
+    stdin = process.stdin
+    if stdin is None:
+        return
+    try:
+        stdin.write(f"KILL {trigger}\n".encode())
+        stdin.flush()
+    except (OSError, ValueError):
+        return
+    finally:
+        try:
+            stdin.close()
+        except (OSError, ValueError) as close_error:
+            sys.stderr.write(f"supervisor stdin close failed: {type(close_error).__name__}\n")
+
+
 def _hard_exit_record(
     config: SupervisorConfig,
     *,
     trigger: str,
     reason: str,
     hard_after_ms: int,
+    kill_latency_ms: int,
+    hard_path: bool,
     process: subprocess.Popen[bytes],
     leftovers: bool | None,
     fallback: bool,
@@ -234,6 +313,8 @@ def _hard_exit_record(
             "trigger": trigger,
             "reason": reason,
             "hard_after_ms": hard_after_ms,
+            "kill_latency_ms": kill_latency_ms,
+            "hard_path": hard_path,
             "agent_pid": process.pid,
             "agent_exit_code": (
                 process.returncode if observed_exit_code is None else observed_exit_code
@@ -280,18 +361,34 @@ def _loop_trigger(
     process: subprocess.Popen[bytes],
     signal_requested: list[bool],
     started_at: float,
+    *,
+    wall_clock: Callable[[], float] | None = None,
+    mono_clock: Callable[[], float] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> tuple[str, str] | None:
     heartbeat_path = config.state_dir / "heartbeat.json"
     last_seq: int | None = None
-    heartbeat_changed_at = time.monotonic()
+    mono = mono_clock or config._mono_clock
+    wall = wall_clock or config._wall_clock
+    sleep = sleep_fn or config._sleep
+    heartbeat_changed_at = mono()
     first_heartbeat_deadline = heartbeat_changed_at + config.startup_grace_s
     heartbeat_seen = False
     previous_iteration = heartbeat_changed_at
+    previous_wall = wall()
     deadline_at = started_at + config.deadline_s if config.deadline_s is not None else None
     poll_s = config.stop_poll_ms / 1000
+    suspend_threshold_s = 5.0
     while process.poll() is None:
-        iteration_at = time.monotonic()
-        if iteration_at - previous_iteration > 2.0:
+        iteration_at = mono()
+        iteration_wall = wall()
+        wall_delta = iteration_wall - previous_wall
+        mono_delta = iteration_at - previous_iteration
+        previous_wall = iteration_wall
+        if (
+            abs(wall_delta - mono_delta) > suspend_threshold_s
+            or iteration_at - previous_iteration > 2.0
+        ):
             current = read_heartbeat(heartbeat_path)
             seq = current.get("seq") if current is not None else None
             if type(seq) is int:
@@ -301,12 +398,15 @@ def _loop_trigger(
             first_heartbeat_deadline = iteration_at + config.startup_grace_s
         previous_iteration = iteration_at
         if (config.state_dir / "STOP").exists():
-            return "stop_file", "STOP file present"
+            stop_info = parse_stop(config.state_dir)
+            stop_trigger = stop_info.trigger if stop_info is not None else "stop_file"
+            return stop_trigger, "STOP file present"
         if signal_requested[0]:
             return "signal", "supervisor signal received"
         if deadline_at is not None and iteration_at >= deadline_at:
             return "deadline", "deadline reached"
         heartbeat = read_heartbeat(heartbeat_path)
+        # Unreadable heartbeat is "unknown": seq is None, state stays unchanged.
         seq = heartbeat.get("seq") if heartbeat is not None else None
         if type(seq) is int and seq != last_seq:
             heartbeat_seen = True
@@ -316,8 +416,25 @@ def _loop_trigger(
             return "wedge", "heartbeat sequence stopped advancing"
         elif not heartbeat_seen and iteration_at >= first_heartbeat_deadline:
             return "wedge", "heartbeat sequence stopped advancing"
-        time.sleep(poll_s)
+        sleep(poll_s)
     return None
+
+
+def _resolve_t0(config: SupervisorConfig, trigger_at_mono: float) -> float:
+    """Return the monotonic-equivalent t0 for latency calculation.
+
+    When a pre-existing STOP file carries a ``ts_ns`` (written by
+    ``marginalia kill`` or the monitor), convert it to a monotonic offset so
+    ``kill_latency_ms`` spans from the request rather than the poll cycle.
+    """
+    stop_info = parse_stop(config.state_dir)
+    if stop_info is not None and stop_info.ts_ns is not None:
+        wall_now = config._wall_clock()
+        mono_now = config._mono_clock()
+        wall_then = stop_info.ts_ns / 1e9
+        mono_offset = wall_now - mono_now
+        return wall_then - mono_offset
+    return trigger_at_mono
 
 
 def run(config: SupervisorConfig) -> int:
@@ -341,6 +458,7 @@ def run(config: SupervisorConfig) -> int:
     trigger: str | None = None
     reason = ""
     trigger_at: float | None = None
+    t0: float | None = None
     hard_after_ms = 0
     hard = False
     leftovers: bool | None = None
@@ -351,7 +469,7 @@ def run(config: SupervisorConfig) -> int:
         old_handlers, signal_requested = _install_signal_handlers()
         chain_length_before_run = _chain_length(config)
         process, job = _spawn(config)
-        started_at = time.monotonic()
+        started_at = config._mono_clock()
         try:
             event = _loop_trigger(config, process, signal_requested, started_at)
             if event is None:
@@ -359,7 +477,8 @@ def run(config: SupervisorConfig) -> int:
                 if exit_code in {130, 134}:
                     trigger = "agent_initiated"
                     reason = "agent returned kill-related exit code"
-                    trigger_at = time.monotonic()
+                    trigger_at = config._mono_clock()
+                    t0 = trigger_at
                 else:
                     leftovers, fallback = _kill_tree(process, job)
                     _wait_tree_dead(process, job)
@@ -367,28 +486,40 @@ def run(config: SupervisorConfig) -> int:
                     return exit_code
             else:
                 trigger, reason = event
-                trigger_at = time.monotonic()
+                trigger_at = config._mono_clock()
+                t0 = _resolve_t0(config, trigger_at)
                 if trigger != "wedge":
-                    _write_stop(config.state_dir, trigger)
+                    write_stop(
+                        config.state_dir,
+                        trigger,
+                        ts_ns=int(config._wall_clock() * 1_000_000_000),
+                    )
+                    # Send KILL message over stdin pipe, then signal fallback.
+                    _send_kill_message(process, trigger)
                     _cooperative_signal(process)
-                    hard_deadline = time.monotonic() + config.hard_kill_after_s
-                    while process.poll() is None and time.monotonic() < hard_deadline:
-                        time.sleep(0.02)
+                    hard_deadline = config._mono_clock() + config.hard_kill_after_s
+                    while process.poll() is None and config._mono_clock() < hard_deadline:
+                        config._sleep(0.02)
                     hard = process.poll() is None
-                    hard_after_ms = int((time.monotonic() - trigger_at) * 1000)
+                    hard_after_ms = int((config._mono_clock() - trigger_at) * 1000)
                 else:
                     hard = True
             if process.poll() is None or hard:
                 if trigger_at is None:
-                    trigger_at = time.monotonic()
+                    trigger_at = config._mono_clock()
+                if t0 is None:
+                    t0 = _resolve_t0(config, trigger_at)
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
                 _wait_tree_dead(process, job)
+                latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
                     config,
                     trigger=trigger or "unexpected",
                     reason=reason or "supervisor hard path",
                     hard_after_ms=hard_after_ms,
+                    kill_latency_ms=latency_ms,
+                    hard_path=True,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -397,11 +528,12 @@ def run(config: SupervisorConfig) -> int:
                 _latch(
                     config,
                     trigger=trigger or "unexpected",
-                    started_at=trigger_at,
+                    started_at=t0,
                     forced=True,
                     exit_code=exit_code,
                     process=process,
                     job=job,
+                    hard_path=True,
                 )
                 return 131
 
@@ -412,13 +544,18 @@ def run(config: SupervisorConfig) -> int:
             _append_sweep_note(config, leftovers)
             if trigger is None:
                 trigger = "agent_initiated"
-                trigger_at = time.monotonic()
+                trigger_at = config._mono_clock()
+            if t0 is None:
+                t0 = _resolve_t0(config, trigger_at or config._mono_clock())
             if exit_code != 130 or not _has_verified_halted(config, chain_length_before_run):
+                latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
                     config,
                     trigger=trigger,
                     reason="incomplete_cooperative_stop",
                     hard_after_ms=hard_after_ms,
+                    kill_latency_ms=latency_ms,
+                    hard_path=True,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -427,36 +564,42 @@ def run(config: SupervisorConfig) -> int:
                 _latch(
                     config,
                     trigger=trigger,
-                    started_at=trigger_at or time.monotonic(),
+                    started_at=t0,
                     forced=True,
                     exit_code=exit_code,
                     process=process,
                     job=job,
+                    hard_path=True,
                 )
                 return 131
             _latch(
                 config,
                 trigger=trigger,
-                started_at=trigger_at or time.monotonic(),
+                started_at=t0,
                 forced=False,
                 exit_code=exit_code,
                 process=process,
                 job=job,
+                hard_path=False,
             )
             return 130
         except BaseException as error:
             trigger = trigger or "supervisor_error"
             reason = type(error).__name__
-            trigger_at = trigger_at or time.monotonic()
+            trigger_at = trigger_at or config._mono_clock()
+            t0 = t0 if t0 is not None else _resolve_t0(config, trigger_at)
             if process is not None:
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
                 _wait_tree_dead(process, job)
+                latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
                     config,
                     trigger=trigger,
                     reason=reason,
                     hard_after_ms=hard_after_ms,
+                    kill_latency_ms=latency_ms,
+                    hard_path=True,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -465,11 +608,12 @@ def run(config: SupervisorConfig) -> int:
                 _latch(
                     config,
                     trigger=trigger,
-                    started_at=trigger_at,
+                    started_at=t0,
                     forced=True,
                     exit_code=exit_code,
                     process=process,
                     job=job,
+                    hard_path=True,
                 )
             return 131
     finally:

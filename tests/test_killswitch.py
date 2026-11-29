@@ -131,6 +131,33 @@ def test_stdin_eof_triggers_supervisor_lost(
         _stop_loop(loop, loop_thread)
 
 
+def test_stdin_kill_message_triggers_with_trigger_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    read_fd, write_fd = os.pipe()
+    stdin_buffer = os.fdopen(read_fd, "rb", buffering=0)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stdin_buffer))
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        os.write(write_fd, b"KILL user_cancel\n")
+        os.close(write_fd)
+        assert kill_switch.wait_halted(0.6)
+        assert kill_switch.exit_code == 130
+        records = audit.verify().records
+        kill_record = next(item for item in records if item.kind == "KILL")
+        halted_record = next(item for item in records if item.kind == "HALTED")
+        assert kill_record.data["trigger"] == "user_cancel"
+        assert kill_record.data["reason"] == "KILL message on stdin"
+        assert halted_record.data["trigger"] == "user_cancel"
+        assert halted_record.data["hard_path"] is False
+    finally:
+        stdin_buffer.close()
+        _stop_loop(loop, loop_thread)
+
+
 def test_watchdog_does_not_wait_for_held_audit_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -149,7 +176,7 @@ def test_watchdog_does_not_wait_for_held_audit_lock(
     holder = threading.Thread(target=hold_lock, name="audit-lock-holder")
     holder.start()
     assert lock_held.wait(0.2)
-    kill_switch = KillSwitch(audit)
+    kill_switch = KillSwitch(audit, hard_kill_after_s=0.9)
     loop, loop_thread, _ = _start_loop()
     try:
         kill_switch.start(loop)
@@ -162,6 +189,75 @@ def test_watchdog_does_not_wait_for_held_audit_lock(
     finally:
         release_lock.set()
         holder.join(timeout=0.4)
+        _stop_loop(loop, loop_thread)
+    assert not holder.is_alive()
+
+
+def test_watchdog_retries_kill_append_for_600ms_and_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    lock_held = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_lock() -> None:
+        with audit.audit_commit_lock:
+            lock_held.set()
+            release_lock.wait(0.6)
+
+    holder = threading.Thread(target=hold_lock, name="audit-lock-holder-600ms")
+    holder.start()
+    assert lock_held.wait(0.2)
+    kill_switch = KillSwitch(audit)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        kill_switch.trigger("test", "brief lock contention")
+        assert kill_switch.wait_halted(1.5)
+        assert not kill_switch.kill_record_missing
+        assert kill_switch.exit_code == 130
+        records = audit.verify().records
+        assert any(record.kind == "KILL" for record in records)
+        halted = next(record for record in records if record.kind == "HALTED")
+        assert halted.data["hard_path"] is False
+    finally:
+        release_lock.set()
+        holder.join(timeout=1.0)
+        _stop_loop(loop, loop_thread)
+    assert not holder.is_alive()
+
+
+def test_watchdog_gives_up_at_default_deadline_when_lock_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    lock_held = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_lock() -> None:
+        with audit.audit_commit_lock:
+            lock_held.set()
+            release_lock.wait(3.2)
+
+    holder = threading.Thread(target=hold_lock, name="audit-lock-holder-past-deadline")
+    holder.start()
+    assert lock_held.wait(0.2)
+    kill_switch = KillSwitch(audit)
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        started_at = time.monotonic()
+        kill_switch.trigger("test", "lock held past deadline")
+        assert kill_switch.wait_halted(2.7)
+        elapsed = time.monotonic() - started_at
+        assert 2.35 <= elapsed <= 2.7
+        assert kill_switch.kill_record_missing
+        assert kill_switch.exit_code == 134
+    finally:
+        release_lock.set()
+        holder.join(timeout=1.0)
         _stop_loop(loop, loop_thread)
     assert not holder.is_alive()
 
@@ -341,6 +437,7 @@ def test_tracked_tasks_cancel_on_loop_and_log_cancellation_from_watchdog(
     assert kill_record.data["in_flight"] == ["one", "two", "three"]
     halted = next(record for record in result.records if record.kind == EventKind.HALTED.value)
     assert type(halted.data["kill_latency_ms"]) is int
+    assert halted.data["hard_path"] is False
     with pytest.raises(KillFinalityError):
         audit.intent("late", "sleep", {})
 

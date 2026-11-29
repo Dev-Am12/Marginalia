@@ -55,7 +55,7 @@ kill:
   heartbeat_file: state/heartbeat.json
   heartbeat_s: 1
   rate_wait_beat_s: 5
-  wedge_s: 5
+  wedge_s: 10
   stall_s: 60
   policy_storm_k: 5
 testing:

@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         required=True,
     )
+    parser.add_argument("--ignore-signals", action="store_true")
     args = parser.parse_args(argv)
     args.state_dir.mkdir(parents=True, exist_ok=True)
     audit = AuditLog(args.chain, args.anchor)
@@ -144,7 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     kill_switch = KillSwitch(audit, staging_dir=args.state_dir / "staging")
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    kill_switch.install_signal_handlers()
+    if args.ignore_signals:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal_break = getattr(signal, "SIGBREAK", None)
+        if signal_break is not None:
+            signal.signal(signal_break, signal.SIG_IGN)
+    else:
+        kill_switch.install_signal_handlers()
     heartbeat_path = args.state_dir / "heartbeat.json"
     heartbeat_writer = kill_switch.start_heartbeat(heartbeat_path, lambda: 1, lambda: False)
     if args.mode in {"coop", "wedged"} and not _wait_for_first_heartbeat(heartbeat_path):

@@ -78,9 +78,16 @@ def cleanup_partials(staging_dir: Path | None) -> int:
 class KillSwitch:
     """Coordinate one kill flag with audit, in-flight tasks, and children."""
 
-    def __init__(self, audit: AuditLog, *, staging_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        audit: AuditLog,
+        *,
+        staging_dir: Path | None = None,
+        hard_kill_after_s: float = 3.0,
+    ) -> None:
         self.audit = audit
         self.staging_dir = Path(staging_dir) if staging_dir is not None else None
+        self._hard_kill_after_s = hard_kill_after_s
         self._event = threading.Event()
         self._halted = threading.Event()
         self._trigger_lock = threading.Lock()
@@ -207,19 +214,30 @@ class KillSwitch:
         try:
             stdin_buffer = getattr(stdin, "buffer", None)
             read = getattr(stdin_buffer, "read", None)
-            if not callable(read):
+            readline = getattr(stdin_buffer, "readline", None)
+            if not callable(read) or not callable(readline):
                 raise AttributeError("stdin has no usable buffer")
         except Exception as error:
             sys.stderr.write(f"stdin lifeline unavailable: {type(error).__name__}\n")
             return
         while not self._event.is_set():
             try:
-                value = read(1)
+                line = readline(4096)
             except Exception as error:
                 sys.stderr.write(f"stdin lifeline unavailable: {type(error).__name__}\n")
                 return
-            if value == b"":
+            if not isinstance(line, bytes):
+                continue
+            if line == b"":
+                # Plain EOF: supervisor lost (no message received).
                 self.trigger("supervisor_lost", "stdin EOF")
+                return
+            decoded = line.rstrip(b"\n").rstrip(b"\r")
+            if decoded.startswith(b"KILL "):
+                trigger_name = (
+                    decoded[5:].decode("utf-8", errors="replace").strip() or "kill_requested"
+                )
+                self.trigger(trigger_name, "KILL message on stdin")
                 return
 
     def start_heartbeat(
@@ -266,21 +284,50 @@ class KillSwitch:
                 raise RuntimeError("kill trigger metadata was not initialized")
             return self._trigger_name, self._reason, self._t0
 
-    def _try_append(self, kind: EventKind, data: JsonObject) -> bool:
+    def _try_append(
+        self,
+        kind: EventKind,
+        data: JsonObject,
+        *,
+        retry_until: float | None = None,
+        single_timeout: float = 0.2,
+    ) -> bool:
+        """Acquire the audit lock and append one record.
+
+        When ``retry_until`` is given, retries up to 200 ms per attempt until
+        that monotonic deadline so the watchdog never blocks past
+        ``hard_kill_after_s - 0.5``.
+        """
         lock = self.audit.audit_commit_lock
-        if not lock.acquire(timeout=0.2):
-            return False
-        try:
-            self.audit.append(kind, data)  # RLock is reentrant within AuditLog.append().
-            return True
-        except (AuditAppendError, AuditStateError):
-            return False
-        finally:
-            lock.release()
+        if retry_until is None:
+            if not lock.acquire(timeout=max(0.0, single_timeout)):
+                return False
+            try:
+                self.audit.append(kind, data)  # RLock is reentrant within AuditLog.append().
+                return True
+            except (AuditAppendError, AuditStateError):
+                return False
+            finally:
+                lock.release()
+        while True:
+            remaining = retry_until - time.monotonic()
+            timeout = min(0.2, max(0.0, remaining))
+            if lock.acquire(timeout=timeout):
+                try:
+                    self.audit.append(kind, data)  # RLock is reentrant within AuditLog.append().
+                    return True
+                except (AuditAppendError, AuditStateError):
+                    return False
+                finally:
+                    lock.release()
+            if time.monotonic() >= retry_until:
+                return False
 
     def _cancelled_and_interrupted(
         self,
         snapshot: tuple[_TrackedTask, ...],
+        *,
+        hard_deadline: float,
     ) -> tuple[list[str], list[str]]:
         cancelled: list[str] = []
         interrupted: list[str] = []
@@ -290,9 +337,12 @@ class KillSwitch:
         for entry in snapshot:
             if entry.token in cancelled_tokens:
                 elapsed_ms = int((time.monotonic() - entry.started_at) * 1000)
+                remaining = hard_deadline - time.monotonic()
+                timeout = min(0.2, max(0.0, remaining))
                 if self._try_append(
                     EventKind.CANCELLED,
                     {"call_id": entry.call_id, "elapsed_ms": elapsed_ms},
+                    single_timeout=timeout,
                 ):
                     cancelled.append(entry.call_id)
                 else:
@@ -323,6 +373,7 @@ class KillSwitch:
     def _watchdog(self) -> None:
         self._event.wait()
         trigger, reason, started_at = self._trigger_details()
+        kill_deadline = started_at + max(0.0, self._hard_kill_after_s - 0.5)
         try:
             with self._registry_lock:
                 snapshot = tuple(self._inflight.values())
@@ -333,6 +384,7 @@ class KillSwitch:
                     JsonObject,
                     {"trigger": trigger, "reason": reason, "in_flight": in_flight_ids},
                 ),
+                retry_until=kill_deadline,
             ):
                 self.kill_record_missing = True
             else:
@@ -352,10 +404,14 @@ class KillSwitch:
             except TimeoutError:
                 self._cancel_wait_timed_out = True
 
-            cancelled, interrupted = self._cancelled_and_interrupted(snapshot)
+            cancelled, interrupted = self._cancelled_and_interrupted(
+                snapshot,
+                hard_deadline=kill_deadline,
+            )
             self._terminate_children()
             partials_removed = cleanup_partials(self.staging_dir)
             latency_ms = int((time.monotonic() - started_at) * 1000)
+            halted_timeout = min(0.2, max(0.0, kill_deadline - time.monotonic()))
             self._halted_record_written = self._try_append(
                 EventKind.HALTED,
                 cast(
@@ -364,12 +420,14 @@ class KillSwitch:
                         "reason": reason,
                         "trigger": trigger,
                         "kill_latency_ms": latency_ms,
+                        "hard_path": False,
                         "cancelled": cancelled,
                         "interrupted": interrupted,
                         "partials_removed": partials_removed,
                         "kill_record_missing": self.kill_record_missing,
                     },
                 ),
+                single_timeout=halted_timeout,
             )
         except Exception as error:
             self._watchdog_failure = type(error).__name__

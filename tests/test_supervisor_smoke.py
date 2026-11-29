@@ -11,9 +11,19 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from marginalia.audit import chain
-from marginalia.supervisor.core import SupervisorConfig, read_heartbeat, reset, run
+from marginalia.supervisor.core import (
+    StopInfo,
+    SupervisorConfig,
+    _loop_trigger,
+    parse_stop,
+    read_heartbeat,
+    reset,
+    run,
+    write_stop,
+)
 from tests.support.procs import cleanup_pids, pid_alive, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +39,7 @@ def _start(
     wedge: float = 30.0,
     deadline: float | None = None,
     startup_grace: float = 15.0,
+    ignore_signals: bool = False,
 ) -> subprocess.Popen[str]:
     state.mkdir(parents=True, exist_ok=True)
     chain_path = state / "audit.jsonl"
@@ -68,6 +79,8 @@ def _start(
             mode,
         )
     )
+    if ignore_signals:
+        command.append("--ignore-signals")
     if os.name == "nt":
         return subprocess.Popen(  # noqa: S603 - command is an explicit test argv.
             command,
@@ -276,7 +289,7 @@ def test_deadline_triggers_cooperative_kill(tmp_path: Path) -> None:
         assert code == 130, output
         result = _verified_chain(state)
         kill_record = next(record for record in result.records if record.kind == "KILL")
-        assert kill_record.data["trigger"] in {"SIGTERM", "SIGBREAK"}
+        assert kill_record.data["trigger"] in {"deadline", "SIGTERM", "SIGBREAK"}
         latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
         assert latch["trigger"] == "deadline"
         _assert_tree_dead(state)
@@ -470,3 +483,346 @@ def test_reset_removes_both_markers_and_tolerates_missing_files(tmp_path: Path) 
     assert not (state / "KILLED.latch").exists()
     assert not (state / "STOP").exists()
     assert reset(state) == 0
+
+
+def test_stdin_kill_succeeds_when_agent_ignores_signals(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop", ignore_signals=True)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        write_stop(state, "user_stop", source="test")
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
+        result = _verified_chain(state)
+        assert result.status == "VERIFIED"
+        kill_record = next(record for record in result.records if record.kind == "KILL")
+        assert kill_record.data["trigger"] == "user_stop"
+        halted_record = next(record for record in result.records if record.kind == "HALTED")
+        assert halted_record.data["hard_path"] is False
+        assert type(halted_record.data["kill_latency_ms"]) is int
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["hard_path"] is False
+        assert latch["forced"] is False
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_wedge_default_is_10_seconds_in_mandate_and_supervisor(tmp_path: Path) -> None:
+    config = SupervisorConfig(
+        state_dir=tmp_path,
+        agent_argv=[sys.executable],
+        chain_path=tmp_path / "audit.jsonl",
+        anchor_path=tmp_path / "anchor.json",
+    )
+    assert config.wedge_s == 10.0
+    example = yaml.safe_load((ROOT / "mandate.example.yaml").read_text(encoding="utf-8"))
+    assert example["kill"]["wedge_s"] == 10
+
+
+class _FakeProcess:
+    def __init__(self) -> None:
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+def test_loop_fake_clock_suspend_gap_resets_wedge_timer(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    heartbeat = state / "heartbeat.json"
+    heartbeat.write_text('{"seq": 1}', encoding="utf-8")
+
+    mono_now = 0.0
+    wall_now = 1000.0
+    step_actions = {
+        # At mono=8.0, simulate a 60s host suspend where wall jumps +60s while mono advances 0.1s.
+        80: ("suspend", 60.0),
+    }
+    ticks = 0
+
+    def fake_sleep(_: float) -> None:
+        nonlocal mono_now, wall_now, ticks
+        ticks += 1
+        if ticks in step_actions:
+            kind, delta = step_actions[ticks]
+            if kind == "suspend":
+                mono_now += 0.1
+                wall_now += delta
+                return
+        mono_now += 0.1
+        wall_now += 0.1
+        if ticks >= 250:
+            proc.returncode = 0
+
+    proc = _FakeProcess()
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        wedge_s=10.0,
+        startup_grace_s=15.0,
+    )
+    result = _loop_trigger(
+        config,
+        proc,  # type: ignore[arg-type]
+        [False],
+        0.0,
+        wall_clock=lambda: wall_now,
+        mono_clock=lambda: mono_now,
+        sleep_fn=fake_sleep,
+    )
+    # 8.0s before suspend + 10.0s after suspend reset = ~18.1s before wedge fires.
+    assert result == ("wedge", "heartbeat sequence stopped advancing")
+    assert mono_now >= 18.0
+
+
+def test_loop_fake_clock_suspend_gap_resets_startup_grace(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    mono_now = 0.0
+    wall_now = 1000.0
+    ticks = 0
+    proc = _FakeProcess()
+
+    def fake_sleep(_: float) -> None:
+        nonlocal mono_now, wall_now, ticks
+        ticks += 1
+        if ticks == 100:  # mono=10.0 < startup_grace_s=15.0
+            mono_now += 0.1
+            wall_now += 40.0
+            return
+        mono_now += 0.1
+        wall_now += 0.1
+        if ticks == 180:  # mono=18.0 > 15.0, but only 8.0s after suspend reset
+            proc.returncode = 0
+
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        wedge_s=10.0,
+        startup_grace_s=15.0,
+    )
+    result = _loop_trigger(
+        config,
+        proc,  # type: ignore[arg-type]
+        [False],
+        0.0,
+        wall_clock=lambda: wall_now,
+        mono_clock=lambda: mono_now,
+        sleep_fn=fake_sleep,
+    )
+    assert result is None
+
+
+def test_loop_fake_clock_unreadable_heartbeat_is_unknown(tmp_path: Path) -> None:
+    # Part A: unreadable mid-window does not trigger early wedge and does not reset timer.
+    state = tmp_path / "state"
+    state.mkdir()
+    heartbeat = state / "heartbeat.json"
+    heartbeat.write_text('{"seq": 1}', encoding="utf-8")
+
+    mono_now = 0.0
+    wall_now = 1000.0
+    ticks = 0
+    proc = _FakeProcess()
+
+    def fake_sleep(_: float) -> None:
+        nonlocal mono_now, wall_now, ticks
+        ticks += 1
+        mono_now += 0.1
+        wall_now += 0.1
+        if ticks == 50:
+            heartbeat.write_text("{corrupt", encoding="utf-8")
+        elif ticks == 80:
+            heartbeat.write_text('{"seq": 1}', encoding="utf-8")
+
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        wedge_s=10.0,
+    )
+    result = _loop_trigger(
+        config,
+        proc,  # type: ignore[arg-type]
+        [False],
+        0.0,
+        wall_clock=lambda: wall_now,
+        mono_clock=lambda: mono_now,
+        sleep_fn=fake_sleep,
+    )
+    assert result == ("wedge", "heartbeat sequence stopped advancing")
+    assert 9.9 <= mono_now <= 10.2
+
+    # Part B: unreadable mid-window followed by seq advance avoids wedge.
+    heartbeat.write_text('{"seq": 1}', encoding="utf-8")
+    mono_now = 0.0
+    wall_now = 1000.0
+    ticks = 0
+    proc2 = _FakeProcess()
+
+    def fake_sleep_recover(_: float) -> None:
+        nonlocal mono_now, wall_now, ticks
+        ticks += 1
+        mono_now += 0.1
+        wall_now += 0.1
+        if ticks == 50:
+            heartbeat.write_text("{corrupt", encoding="utf-8")
+        elif ticks == 90:
+            heartbeat.write_text('{"seq": 2}', encoding="utf-8")
+        elif ticks == 150:
+            proc2.returncode = 0
+
+    result2 = _loop_trigger(
+        config,
+        proc2,  # type: ignore[arg-type]
+        [False],
+        0.0,
+        wall_clock=lambda: wall_now,
+        mono_clock=lambda: mono_now,
+        sleep_fn=fake_sleep_recover,
+    )
+    assert result2 is None
+
+
+def test_loop_fake_clock_real_wedge_ignores_file_mtime(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    heartbeat = state / "heartbeat.json"
+    heartbeat.write_text('{"seq": 7}', encoding="utf-8")
+
+    mono_now = 0.0
+    wall_now = 1000.0
+    ticks = 0
+    proc = _FakeProcess()
+
+    def fake_sleep(_: float) -> None:
+        nonlocal mono_now, wall_now, ticks
+        ticks += 1
+        mono_now += 0.1
+        wall_now += 0.1
+        if ticks in {50, 90}:
+            # Rewrite identical seq (updates mtime without advancing seq).
+            heartbeat.write_text('{"seq": 7}', encoding="utf-8")
+
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        wedge_s=10.0,
+    )
+    result = _loop_trigger(
+        config,
+        proc,  # type: ignore[arg-type]
+        [False],
+        0.0,
+        wall_clock=lambda: wall_now,
+        mono_clock=lambda: mono_now,
+        sleep_fn=fake_sleep,
+    )
+    assert result == ("wedge", "heartbeat sequence stopped advancing")
+    assert 9.9 <= mono_now <= 10.2
+
+
+def test_write_stop_and_parse_stop_formats(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    assert parse_stop(state) is None
+
+    write_stop(state, "user_kill", source="cli", ts_ns=123456789)
+    parsed = parse_stop(state)
+    assert parsed == StopInfo(ts_ns=123456789, trigger="user_kill", source="cli")
+
+    # Does not overwrite an existing STOP marker.
+    write_stop(state, "second_kill", source="monitor", ts_ns=999999999)
+    assert parse_stop(state) == StopInfo(ts_ns=123456789, trigger="user_kill", source="cli")
+
+    # Legacy plain-text STOP.
+    (state / "STOP").write_text("stop", encoding="utf-8")
+    assert parse_stop(state) == StopInfo(ts_ns=None, trigger="stop_file", source=None)
+
+    # Corrupt JSON STOP treated as legacy.
+    (state / "STOP").write_text("{corrupt", encoding="utf-8")
+    assert parse_stop(state) == StopInfo(ts_ns=None, trigger="stop_file", source=None)
+
+    # Non-dict JSON STOP treated as legacy.
+    (state / "STOP").write_text("[1, 2]", encoding="utf-8")
+    assert parse_stop(state) == StopInfo(ts_ns=None, trigger="stop_file", source=None)
+
+
+def test_stop_file_t0_used_for_latency_in_latch_and_forced_exit(tmp_path: Path) -> None:
+    # Cooperative kill with backdated ts_ns in JSON STOP.
+    state_coop = tmp_path / "coop"
+    process = _start(state_coop, "coop")
+    try:
+        assert wait_until(lambda: (state_coop / "ready").exists(), 8)
+        backdated_ns = time.time_ns() - 600_000_000
+        write_stop(state_coop, "user_stop", source="cli", ts_ns=backdated_ns)
+        code, output = _finish(process, state_coop, 8)
+        assert code == 130, output
+        latch = json.loads((state_coop / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["trigger"] == "user_stop"
+        assert latch["kill_latency_ms"] >= 550
+        assert latch["hard_path"] is False
+        halted = next(
+            record for record in _verified_chain(state_coop).records if record.kind == "HALTED"
+        )
+        assert halted.data["hard_path"] is False
+        assert type(halted.data["kill_latency_ms"]) is int
+    finally:
+        cleanup_pids(_read_pids(state_coop))
+
+    # Forced kill with backdated ts_ns in JSON STOP.
+    state_forced = tmp_path / "forced"
+    process_forced = _start(state_forced, "halt-less", hard_after=0.5)
+    try:
+        assert wait_until(lambda: (state_forced / "ready").exists(), 8)
+        backdated_ns = time.time_ns() - 600_000_000
+        write_stop(state_forced, "user_forced", source="monitor", ts_ns=backdated_ns)
+        code, output = _finish(process_forced, state_forced, 8)
+        assert code == 131, output
+        forced = next(
+            record
+            for record in _verified_chain(state_forced).records
+            if record.kind == "FORCED_EXIT"
+        )
+        assert forced.data["trigger"] == "user_forced"
+        assert forced.data["hard_path"] is True
+        assert isinstance(forced.data["kill_latency_ms"], int)
+        assert forced.data["kill_latency_ms"] >= 550
+        latch = json.loads((state_forced / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["hard_path"] is True
+        assert latch["kill_latency_ms"] >= 550
+    finally:
+        cleanup_pids(_read_pids(state_forced))
+
+
+@pytest.mark.parametrize("stop_content", ["stop", "{corrupt json"])
+def test_legacy_and_corrupt_stop_files_still_kill(tmp_path: Path, stop_content: str) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop")
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        (state / "STOP").write_text(stop_content, encoding="utf-8")
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
+        result = _verified_chain(state)
+        assert result.status == "VERIFIED"
+        kill_record = next(record for record in result.records if record.kind == "KILL")
+        assert kill_record.data["trigger"] == "stop_file"
+        halted = next(record for record in result.records if record.kind == "HALTED")
+        assert halted.data["hard_path"] is False
+        assert isinstance(halted.data["kill_latency_ms"], int)
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["trigger"] == "stop_file"
+        assert latch["hard_path"] is False
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))

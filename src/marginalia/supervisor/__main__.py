@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--chain", required=True, type=Path)
     run_parser.add_argument("--anchor", required=True, type=Path)
     run_parser.add_argument("--hard-kill-after-s", type=float, default=3.0)
-    run_parser.add_argument("--wedge-s", type=float, default=5.0)
+    run_parser.add_argument("--wedge-s", type=float, default=10.0)
     run_parser.add_argument("--startup-grace-s", type=float, default=15.0)
     run_parser.add_argument("--deadline-s", type=float)
     run_parser.add_argument("agent_argv", nargs=argparse.REMAINDER)

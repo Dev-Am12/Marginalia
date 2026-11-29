@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from marginalia.policy.types import FrozenModel, Origin
+from marginalia.policy.types import FrozenModel, Labeled, Origin
 
 
 class Finding(FrozenModel):
@@ -28,6 +28,24 @@ class UntrustedText(FrozenModel):
     origin: Literal[Origin.O4] = Origin.O4
 
 
+class CalendarEvent(FrozenModel):
+    summary: UntrustedText | None = None
+    dtstart: UntrustedText | None = None
+    dtend: UntrustedText | None = None
+    due: UntrustedText | None = None
+    uid: UntrustedText | None = None
+    location: UntrustedText | None = None
+    description: UntrustedText | None = None
+    untrusted_properties: tuple[UntrustedText, ...] = ()
+
+
+class BibliographyEntry(FrozenModel):
+    entry_type: str
+    fields: dict[str, UntrustedText] = Field(default_factory=dict)
+    identifiers: tuple[Labeled[str], ...] = ()
+    scholarly: bool = False
+
+
 class AdapterOutput(FrozenModel):
     doc_type: str
     text: str
@@ -36,6 +54,8 @@ class AdapterOutput(FrozenModel):
     findings: tuple[Finding, ...] = ()
     truncated: bool = False
     stats: dict[str, int] = Field(default_factory=dict)
+    events: tuple[CalendarEvent, ...] = ()
+    entries: tuple[BibliographyEntry, ...] = ()
 
 
 class IngestResult(FrozenModel):
@@ -48,3 +68,5 @@ class IngestResult(FrozenModel):
     findings: tuple[Finding, ...] = ()
     truncated: bool = False
     stats: dict[str, int] = Field(default_factory=dict)
+    events: tuple[CalendarEvent, ...] = ()
+    entries: tuple[BibliographyEntry, ...] = ()

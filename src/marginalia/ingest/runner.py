@@ -29,6 +29,12 @@ _EXTENSION_DOC_TYPE = {
     ".html": "html",
     ".htm": "html",
     ".eml": "eml",
+    ".ics": "ics",
+    ".bib": "bibtex",
+    ".bibtex": "bibtex",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".pdf": "pdf",
 }
 
 
@@ -202,6 +208,8 @@ class IngestRunner:
             findings=output.findings,
             truncated=output.truncated,
             stats=output.stats,
+            events=output.events,
+            entries=output.entries,
         )
 
 

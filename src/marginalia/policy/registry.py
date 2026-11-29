@@ -79,6 +79,26 @@ REGISTRY: dict[str, ToolSpec] = {
                 if name == "query_europepmc"
                 else {}
             ),
+            extensions=(
+                (
+                    ".txt",
+                    ".md",
+                    ".vtt",
+                    ".csv",
+                    ".json",
+                    ".html",
+                    ".htm",
+                    ".eml",
+                    ".ics",
+                    ".bib",
+                    ".bibtex",
+                    ".yaml",
+                    ".yml",
+                    ".pdf",
+                )
+                if name == "ingest_file"
+                else ()
+            ),
         )
         for name in _READ
     },
@@ -114,7 +134,7 @@ _PINNED_MANIFEST_HASHES = {
     "fetch_fulltext": "3a257fb2957afcd25ad9c11497ec03caf421d90d448aaf891ce8e18cef264efc",
     "finish_item": "fad7c7c55f8e7dde7165f5eebff1c96b189ae1020206f3f398a81b28fe301e3f",
     "finish_run": "842fb8888157b54552edd326def7b37ba81ba98cc724a9e2a2765ba639a09cda",
-    "ingest_file": "936b064b6541f58652bbbef31ba3427079741f87603834c371386b6e3dbd6a26",
+    "ingest_file": "44bd7ed7910fefc2e3f0ba46ae8383e0ca0b2bb8ac19e7a795c7d968a85cb754",
     "judge_support": "f637cfc8cea4db1d8e3a4368b494ebd8d8352adb245c6db3215ab1b183c55efc",
     "lookup_retraction": "067ff922b41c26ece6f5c40e1426cbb2213a565910d910506ca6bbd2f41f4a51",
     "overwrite_workspace_file": "faca534adf576bff8dd9dda40d554b20d5af6b4d4e1f2d7eea51630556ff4e0d",

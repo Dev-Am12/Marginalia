@@ -21,6 +21,12 @@ _DOC_TYPES = {
     ".html": "html",
     ".htm": "html",
     ".eml": "eml",
+    ".ics": "ics",
+    ".bib": "bibtex",
+    ".bibtex": "bibtex",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".pdf": "pdf",
 }
 
 

@@ -18,6 +18,7 @@ from marginalia.gateway.budget import BudgetTracker
 from marginalia.gateway.gateway import Gateway, ToolCallable
 from marginalia.gateway.mandate_io import load_mandate
 from marginalia.ingest.blobs import BlobStore
+from marginalia.ingest.models import IngestResult
 from marginalia.ingest.runner import IngestRunner
 from marginalia.policy.contract import derive_contract
 from marginalia.policy.types import DecisionAction, Labeled, Origin, Proposal
@@ -98,13 +99,18 @@ async def _run_item(
             if fetch_res.action is DecisionAction.HALT or kill_switch.is_killed():
                 return
 
+            blob_id = (
+                ingest_res.value.blob_id if isinstance(ingest_res.value, IngestResult) else "0" * 64
+            )
             llm_res = await gateway.execute(
                 Proposal(
                     call_id=f"{item_id}-llm-{round_idx}",
                     item_id=item_id,
                     phase="default",
                     tool="extract_claims",
-                    params={},
+                    params={
+                        "blob_id": Labeled(value=blob_id, origin=Origin.O2, source_id="ingest")
+                    },
                     reserve={"calls": 1, "tokens": 50},
                 )
             )

@@ -332,5 +332,5 @@ def test_audit_precondition_halts_and_pending_rules_remain_ordered() -> None:
     assert audit_result is not None
     assert audit_result.action.value == "HALT"
     assert RULE_ORDER == ("M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9")
-    assert PENDING_RULES == ("M5", "M6", "M8")
+    assert PENDING_RULES == ("M5", "M8")
     assert set(PENDING_RULES).issubset(RULE_ORDER)

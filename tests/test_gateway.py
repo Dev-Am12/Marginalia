@@ -331,8 +331,13 @@ def test_reader_calls_consume_one_call_and_sixteenth_is_denied(tmp_path: Path) -
     )
 
     async def execute_calls() -> list[ToolResult]:
+        blob_param: dict[str, Labeled[object]] = {
+            "blob_id": Labeled(value="a" * 64, origin=Origin.O2, source_id="ingest")
+        }
         return [
-            await gateway.execute(_proposal("extract_claims", call_id=f"reader-{index}"))
+            await gateway.execute(
+                _proposal("extract_claims", call_id=f"reader-{index}", params=blob_param)
+            )
             for index in range(16)
         ]
 

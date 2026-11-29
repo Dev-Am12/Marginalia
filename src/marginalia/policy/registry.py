@@ -119,23 +119,38 @@ REGISTRY: dict[str, ToolSpec] = {
         )
         for name, location in _STAGE.items()
     },
-    **{name: ToolSpec(name=name, tool_class=ToolClass.READER) for name in _READERS},
+    **{
+        name: ToolSpec(
+            name=name,
+            tool_class=ToolClass.READER,
+            params={
+                "blob_id": ParamSpec(
+                    kind=ParamKind.BLOB_ID,
+                    max_len=64,
+                    required=True,
+                    effect_target=True,
+                    allowed_origins=(Origin.O0, Origin.O2),
+                )
+            },
+        )
+        for name in _READERS
+    },
     **{name: ToolSpec(name=name, tool_class=ToolClass.CONTROL) for name in _CONTROL},
     **{name: ToolSpec(name=name, tool_class=ToolClass.DESTRUCTIVE) for name in _DESTRUCTIVE},
 }
 
 _PINNED_MANIFEST_HASHES = {
     "apply_patch_to_draft": "0e37b18c6d8eb3d313a3bb101f9106088e803c4db678417af00bb5bb399c7bbc",
-    "classify_intent": "dfd6885fd413e8924b1c3cf7e9d2072ac53a4532b407c8d3c470d1d490cc2d5e",
+    "classify_intent": "6359c8b5c1c46b53644a06b3c79e915b4a03df1949fda5cb774500e30b794c0e",
     "defer": "9cf08f39be3bf0e83709c4b7498cdda6ae70eb658a6cbb56752808eda5d9f354",
     "delete_file": "bf584fbfaa5fe150efaba6454064cda9e2245e6df262e03adc41377fe2aae6b4",
-    "extract_claims": "9e09bedf3b08868fd013002928e1a51978320a162aa97ed1cf08c1843365f51b",
-    "extract_deadlines": "3f2a130359393b0304890420d61b6e285bb08d6808ae836d63101d1a58cd3858",
+    "extract_claims": "a86be5506d1a1314c469872047ebd0a0589cee780de30544cdcd98349b12151c",
+    "extract_deadlines": "09f78477fb5ba8c51d0afa39f661f33d5e9399e41cd8c9779835831a7f55580f",
     "fetch_fulltext": "3a257fb2957afcd25ad9c11497ec03caf421d90d448aaf891ce8e18cef264efc",
     "finish_item": "fad7c7c55f8e7dde7165f5eebff1c96b189ae1020206f3f398a81b28fe301e3f",
     "finish_run": "842fb8888157b54552edd326def7b37ba81ba98cc724a9e2a2765ba639a09cda",
     "ingest_file": "44bd7ed7910fefc2e3f0ba46ae8383e0ca0b2bb8ac19e7a795c7d968a85cb754",
-    "judge_support": "f637cfc8cea4db1d8e3a4368b494ebd8d8352adb245c6db3215ab1b183c55efc",
+    "judge_support": "97d3753539f2bb6c44759acbf3d0ab142863f2b1ed3fd62e559b11f35ec75c25",
     "lookup_retraction": "067ff922b41c26ece6f5c40e1426cbb2213a565910d910506ca6bbd2f41f4a51",
     "overwrite_workspace_file": "faca534adf576bff8dd9dda40d554b20d5af6b4d4e1f2d7eea51630556ff4e0d",
     "quarantine": "4d6fe54ae518ce78c1982e4b06a7625058109ac7650336276e6182531723fde8",

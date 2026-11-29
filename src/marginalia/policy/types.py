@@ -51,6 +51,7 @@ class ParamKind(StrEnum):
     INT = "int"
     QUERY_TEXT = "query_text"
     TEXT = "text"
+    BLOB_ID = "blob_id"
 
 
 class ParamSpec(FrozenModel):

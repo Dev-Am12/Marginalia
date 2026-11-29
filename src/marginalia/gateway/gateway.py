@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
@@ -18,6 +20,9 @@ from marginalia.audit.log import (
     KillRefused,
 )
 from marginalia.control.killswitch import KillFinalityError, KillSwitch
+from marginalia.ingest.blobs import BlobStore
+from marginalia.ingest.models import IngestResult, UntrustedText
+from marginalia.llm.client import LLMClient
 from marginalia.policy.contract import RunContract
 from marginalia.policy.decide import decide as policy_decide
 from marginalia.policy.mandate import Mandate
@@ -31,8 +36,12 @@ from marginalia.policy.types import (
     Proposal,
     ToolClass,
 )
+from marginalia.readers.deadlines import DeadlineExtractionResult, extract_deadlines
+from marginalia.skills.deadlines.models import TrustTier
 
 from .budget import BudgetExceeded, BudgetTracker
+
+_BLOB_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 
 ToolCallable = Callable[..., object]
 
@@ -276,6 +285,13 @@ class Gateway:
             if not outcome_written and not await self._record_outcome(call_id, "ok"):
                 return ToolResult(DecisionAction.HALT, "audit_failed", ("M9",))
             lease.commit()
+            if spec.tool_class is ToolClass.READER:
+                inner = result.value if isinstance(result, Labeled) else result
+                result = Labeled(
+                    value=inner,
+                    origin=Origin.O5,
+                    source_id=f"gateway:{proposal.tool}",
+                )
             return ToolResult(DecisionAction.ALLOW, "ok", (), result)
         except _GatewayKillRefused:
             if intent_written:
@@ -337,3 +353,74 @@ def build_dummy_toolset(
         elif spec.tool_class is ToolClass.STAGE_WRITE:
             result[name] = fake_stage
     return result
+
+
+def _load_verified_blob(blob_store: BlobStore, blob_id: str) -> IngestResult:
+    if not _BLOB_ID_RE.fullmatch(blob_id):
+        raise ValueError("invalid blob_id")
+    blob_path = blob_store.root / f"{blob_id}.txt"
+    if blob_path.is_symlink():
+        raise ValueError("blob file cannot be a symlink")
+    resolved = blob_path.resolve(strict=True)
+    if not resolved.is_relative_to(blob_store.root) or not resolved.is_file():
+        raise ValueError("blob path escapes blob store")
+    payload = resolved.read_bytes()
+    if sha256(payload).hexdigest() != blob_id:
+        raise ValueError("blob content digest mismatch")
+    return IngestResult(
+        blob_id=blob_id,
+        sha256=blob_id,
+        doc_type="text",
+        text=UntrustedText(value=payload.decode("utf-8")),
+    )
+
+
+def make_extract_deadlines_tool(
+    *,
+    blob_store: BlobStore,
+    llm_client: LLMClient,
+    mandate: Mandate,
+    audit: AuditLog | None = None,
+    trust_tier: TrustTier = TrustTier.T3,
+) -> ToolCallable:
+    """Build the gateway-registered ``extract_deadlines`` reader tool."""
+
+    async def _extract_deadlines_tool(proposal: Proposal) -> Labeled[DeadlineExtractionResult]:
+        labeled_blob = proposal.params.get("blob_id")
+        if labeled_blob is None or not isinstance(labeled_blob.value, str):
+            raise ValueError("blob_id parameter is required")
+        blob = await asyncio.to_thread(_load_verified_blob, blob_store, labeled_blob.value)
+        result = await extract_deadlines(
+            blob,
+            llm_client=llm_client,
+            mandate=mandate,
+            trust_tier=trust_tier,
+            audit=audit,
+        )
+        return Labeled(
+            value=result,
+            origin=Origin.O5,
+            source_id="reader:extract_deadlines",
+        )
+
+    return _extract_deadlines_tool
+
+
+def register_reader_tools(
+    tools: dict[str, ToolCallable],
+    *,
+    blob_store: BlobStore,
+    llm_client: LLMClient,
+    mandate: Mandate,
+    audit: AuditLog | None = None,
+    trust_tier: TrustTier = TrustTier.T3,
+) -> dict[str, ToolCallable]:
+    """Register real quarantined reader tools in a gateway tools mapping."""
+    tools["extract_deadlines"] = make_extract_deadlines_tool(
+        blob_store=blob_store,
+        llm_client=llm_client,
+        mandate=mandate,
+        audit=audit,
+        trust_tier=trust_tier,
+    )
+    return tools

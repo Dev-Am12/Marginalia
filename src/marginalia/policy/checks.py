@@ -20,12 +20,13 @@ from .types import (
 )
 
 RULE_ORDER = ("M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9")
-PENDING_RULES = ("M5", "M6", "M8")
+PENDING_RULES = ("M5", "M8")
 
 _DOI = re.compile(r"10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.IGNORECASE)
 _ARXIV_NEW = re.compile(r"\d{4}\.\d{4,5}(?:v\d+)?")
 _ARXIV_OLD = re.compile(r"[a-z-]+/\d{7}(?:v\d+)?", re.IGNORECASE)
 _PMCID = re.compile(r"PMC\d+", re.IGNORECASE)
+_BLOB_ID = re.compile(r"[0-9a-f]{64}")
 _INGEST_EXTENSIONS = (".txt", ".md", ".vtt", ".csv", ".json", ".html", ".htm", ".eml")
 _RESOURCE_FIELDS = {
     "calls": "llm_calls",
@@ -58,6 +59,8 @@ def _identifier_matches(kind: ParamKind, value: str) -> bool:
         return _ARXIV_NEW.fullmatch(value) is not None or _ARXIV_OLD.fullmatch(value) is not None
     if kind is ParamKind.PMCID:
         return _PMCID.fullmatch(value) is not None
+    if kind is ParamKind.BLOB_ID:
+        return _BLOB_ID.fullmatch(value) is not None
     return False
 
 
@@ -108,7 +111,12 @@ def check_typed_params(
         elif spec.kind is ParamKind.ENUM:
             if not isinstance(value, str) or value not in spec.enum_values:
                 return _deny("M2", "enum value is not allowed")
-        elif spec.kind in {ParamKind.DOI, ParamKind.ARXIV_ID, ParamKind.PMCID}:
+        elif spec.kind in {
+            ParamKind.DOI,
+            ParamKind.ARXIV_ID,
+            ParamKind.PMCID,
+            ParamKind.BLOB_ID,
+        }:
             if not isinstance(value, str) or not _identifier_matches(spec.kind, value):
                 return _deny("M2", "identifier grammar mismatch")
         elif spec.kind in {
@@ -198,6 +206,21 @@ def check_path(
     return None
 
 
+def check_privacy(
+    mandate: Mandate, contract: RunContract, proposal: Proposal, state: PolicyState
+) -> Decision | None:
+    """M6: enforce remote LLM private-text privacy mode."""
+    del contract, state
+    if not proposal.sends_private_text:
+        return None
+    mode = mandate.privacy.remote_llm_private_text
+    if mode == "deny":
+        return _deny("M6", "remote LLM private text denied by mandate")
+    if mode in {"identifiers", "allow"}:
+        return None
+    return _deny("M6", "unsupported remote LLM privacy mode", high=True)
+
+
 def check_budget(
     mandate: Mandate, contract: RunContract, proposal: Proposal, state: PolicyState
 ) -> Decision | None:
@@ -259,6 +282,7 @@ RULE_CHECKS = {
     "M2": check_typed_params,
     "M3": check_origin,
     "M4": check_path,
+    "M6": check_privacy,
     "M7": check_budget,
     "M9": check_audit,
 }

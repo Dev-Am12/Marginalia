@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import os
+import re
 import signal
 import sys
 import threading
@@ -24,6 +25,15 @@ from marginalia.audit.log import (
     KillFinalityError,
 )
 from marginalia.control.heartbeat import HeartbeatWriter
+
+_TRIGGER_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def _sanitize_trigger(name: object, default: str) -> str:
+    """Keep only [A-Za-z0-9_.-] up to 40 characters; return ``default`` otherwise."""
+    if isinstance(name, str) and _TRIGGER_PATTERN.fullmatch(name):
+        return name
+    return default
 
 
 class ChildProcess(Protocol):
@@ -234,9 +244,8 @@ class KillSwitch:
                 return
             decoded = line.rstrip(b"\n").rstrip(b"\r")
             if decoded.startswith(b"KILL "):
-                trigger_name = (
-                    decoded[5:].decode("utf-8", errors="replace").strip() or "kill_requested"
-                )
+                raw_trigger = decoded[5:].decode("utf-8", errors="replace")
+                trigger_name = _sanitize_trigger(raw_trigger, "kill_requested")
                 self.trigger(trigger_name, "KILL message on stdin")
                 return
 
@@ -421,6 +430,7 @@ class KillSwitch:
                         "trigger": trigger,
                         "kill_latency_ms": latency_ms,
                         "hard_path": False,
+                        "t0_source": "detected",
                         "cancelled": cancelled,
                         "interrupted": interrupted,
                         "partials_removed": partials_removed,

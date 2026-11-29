@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ class SupervisorConfig:
     anchor_path: Path
     stop_poll_ms: int = 100
     hard_kill_after_s: float = 3.0
+    signal_grace_s: float = 0.3
     wedge_s: float = 10.0
     deadline_s: float | None = None
     startup_grace_s: float = 15.0
@@ -44,6 +46,17 @@ class StopInfo:
     ts_ns: int | None
     trigger: str
     source: str | None = None
+    has_invalid_ts_ns: bool = False
+
+
+_TRIGGER_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def sanitize_trigger(name: object, default: str = "stop_file") -> str:
+    """Keep only [A-Za-z0-9_.-] up to 40 characters; return ``default`` otherwise."""
+    if isinstance(name, str) and _TRIGGER_PATTERN.fullmatch(name):
+        return name
+    return default
 
 
 def _timestamp() -> str:
@@ -85,6 +98,20 @@ def _append_note(config: SupervisorConfig, note: str) -> None:
         _timestamp(),
         anchor_path=config.anchor_path,
     )
+
+
+def _append_note_safe(config: SupervisorConfig, note: str) -> None:
+    try:
+        chain.recover_tail(config.chain_path)
+        chain.append_next(
+            config.chain_path,
+            "NOTE",
+            {"note": note},
+            _timestamp(),
+            anchor_path=config.anchor_path,
+        )
+    except (OSError, ValueError):
+        return
 
 
 def _append_sweep_note(config: SupervisorConfig, leftovers: bool | None) -> None:
@@ -145,13 +172,23 @@ def parse_stop(state_dir: Path) -> StopInfo | None:
         return StopInfo(ts_ns=None, trigger="stop_file", source=None)
     if not isinstance(value, dict):
         return StopInfo(ts_ns=None, trigger="stop_file", source=None)
-    raw_ts = value.get("ts_ns")
-    ts_ns = raw_ts if type(raw_ts) is int else None
-    raw_trigger = value.get("trigger")
-    trigger = raw_trigger if isinstance(raw_trigger, str) and raw_trigger else "stop_file"
+    has_invalid_ts_ns = False
+    ts_ns: int | None = None
+    if "ts_ns" in value:
+        raw_ts = value["ts_ns"]
+        if type(raw_ts) is int:
+            ts_ns = raw_ts
+        else:
+            has_invalid_ts_ns = True
+    trigger = sanitize_trigger(value.get("trigger"), "stop_file")
     raw_source = value.get("source")
     source = raw_source if isinstance(raw_source, str) else None
-    return StopInfo(ts_ns=ts_ns, trigger=trigger, source=source)
+    return StopInfo(
+        ts_ns=ts_ns,
+        trigger=trigger,
+        source=source,
+        has_invalid_ts_ns=has_invalid_ts_ns,
+    )
 
 
 def _install_signal_handlers() -> tuple[dict[int, object], list[bool]]:
@@ -252,6 +289,7 @@ def _latch(
     process: subprocess.Popen[bytes],
     job: procs.JobObject | None,
     hard_path: bool = False,
+    t0_source: str = "detected",
 ) -> None:
     latency_ms = max(0, int((config._mono_clock() - started_at) * 1000))
     _atomic_json(
@@ -262,6 +300,7 @@ def _latch(
             "forced": forced,
             "kill_latency_ms": latency_ms,
             "hard_path": hard_path,
+            "t0_source": t0_source,
             "agent_exit_code": exit_code,
         },
     )
@@ -282,8 +321,9 @@ def _send_kill_message(process: subprocess.Popen[bytes], trigger: str) -> None:
     stdin = process.stdin
     if stdin is None:
         return
+    safe_trigger = sanitize_trigger(trigger, "kill_requested")
     try:
-        stdin.write(f"KILL {trigger}\n".encode())
+        stdin.write(f"KILL {safe_trigger}\n".encode())
         stdin.flush()
     except (OSError, ValueError):
         return
@@ -302,6 +342,7 @@ def _hard_exit_record(
     hard_after_ms: int,
     kill_latency_ms: int,
     hard_path: bool,
+    t0_source: str,
     process: subprocess.Popen[bytes],
     leftovers: bool | None,
     fallback: bool,
@@ -315,6 +356,7 @@ def _hard_exit_record(
             "hard_after_ms": hard_after_ms,
             "kill_latency_ms": kill_latency_ms,
             "hard_path": hard_path,
+            "t0_source": t0_source,
             "agent_pid": process.pid,
             "agent_exit_code": (
                 process.returncode if observed_exit_code is None else observed_exit_code
@@ -420,21 +462,33 @@ def _loop_trigger(
     return None
 
 
-def _resolve_t0(config: SupervisorConfig, trigger_at_mono: float) -> float:
-    """Return the monotonic-equivalent t0 for latency calculation.
+def _resolve_t0(config: SupervisorConfig, trigger_at_mono: float) -> tuple[float, str, bool]:
+    """Return ``(t0_mono, t0_source, ts_rejected)`` for latency calculation.
 
-    When a pre-existing STOP file carries a ``ts_ns`` (written by
-    ``marginalia kill`` or the monitor), convert it to a monotonic offset so
-    ``kill_latency_ms`` spans from the request rather than the poll cycle.
+    Accepts a pre-existing STOP ``ts_ns`` only when it is a positive integer
+    within 60 seconds before and 1 second after the supervisor's current wall
+    time; otherwise falls back to ``trigger_at_mono`` (``"detected"``) and
+    marks ``ts_rejected=True``.
     """
     stop_info = parse_stop(config.state_dir)
-    if stop_info is not None and stop_info.ts_ns is not None:
-        wall_now = config._wall_clock()
-        mono_now = config._mono_clock()
-        wall_then = stop_info.ts_ns / 1e9
-        mono_offset = wall_now - mono_now
-        return wall_then - mono_offset
-    return trigger_at_mono
+    if stop_info is None:
+        return trigger_at_mono, "detected", False
+    if stop_info.has_invalid_ts_ns:
+        return trigger_at_mono, "detected", True
+    if stop_info.ts_ns is None:
+        return trigger_at_mono, "detected", False
+    wall_now = config._wall_clock()
+    wall_now_ns = int(wall_now * 1_000_000_000)
+    if (
+        stop_info.ts_ns <= 0
+        or stop_info.ts_ns < wall_now_ns - 60_000_000_000
+        or stop_info.ts_ns > wall_now_ns + 1_000_000_000
+    ):
+        return trigger_at_mono, "detected", True
+    mono_now = config._mono_clock()
+    wall_then = stop_info.ts_ns / 1_000_000_000
+    mono_offset = wall_now - mono_now
+    return wall_then - mono_offset, "stop_file_ts_ns", False
 
 
 def run(config: SupervisorConfig) -> int:
@@ -459,6 +513,8 @@ def run(config: SupervisorConfig) -> int:
     reason = ""
     trigger_at: float | None = None
     t0: float | None = None
+    t0_source = "detected"
+    ts_rejected = False
     hard_after_ms = 0
     hard = False
     leftovers: bool | None = None
@@ -479,6 +535,7 @@ def run(config: SupervisorConfig) -> int:
                     reason = "agent returned kill-related exit code"
                     trigger_at = config._mono_clock()
                     t0 = trigger_at
+                    t0_source = "detected"
                 else:
                     leftovers, fallback = _kill_tree(process, job)
                     _wait_tree_dead(process, job)
@@ -487,17 +544,23 @@ def run(config: SupervisorConfig) -> int:
             else:
                 trigger, reason = event
                 trigger_at = config._mono_clock()
-                t0 = _resolve_t0(config, trigger_at)
+                t0, t0_source, ts_rejected = _resolve_t0(config, trigger_at)
                 if trigger != "wedge":
                     write_stop(
                         config.state_dir,
                         trigger,
                         ts_ns=int(config._wall_clock() * 1_000_000_000),
                     )
-                    # Send KILL message over stdin pipe, then signal fallback.
+                    # Send KILL message over stdin pipe first; wait signal_grace_s before signal.
                     _send_kill_message(process, trigger)
-                    _cooperative_signal(process)
-                    hard_deadline = config._mono_clock() + config.hard_kill_after_s
+                    hard_deadline = trigger_at + config.hard_kill_after_s
+                    signal_deadline = min(
+                        hard_deadline, config._mono_clock() + config.signal_grace_s
+                    )
+                    while process.poll() is None and config._mono_clock() < signal_deadline:
+                        config._sleep(0.02)
+                    if process.poll() is None:
+                        _cooperative_signal(process)
                     while process.poll() is None and config._mono_clock() < hard_deadline:
                         config._sleep(0.02)
                     hard = process.poll() is None
@@ -508,10 +571,12 @@ def run(config: SupervisorConfig) -> int:
                 if trigger_at is None:
                     trigger_at = config._mono_clock()
                 if t0 is None:
-                    t0 = _resolve_t0(config, trigger_at)
+                    t0, t0_source, ts_rejected = _resolve_t0(config, trigger_at)
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
                 _wait_tree_dead(process, job)
+                if ts_rejected:
+                    _append_note_safe(config, "STOP ts_ns rejected")
                 latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
                     config,
@@ -520,6 +585,7 @@ def run(config: SupervisorConfig) -> int:
                     hard_after_ms=hard_after_ms,
                     kill_latency_ms=latency_ms,
                     hard_path=True,
+                    t0_source=t0_source,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -534,6 +600,7 @@ def run(config: SupervisorConfig) -> int:
                     process=process,
                     job=job,
                     hard_path=True,
+                    t0_source=t0_source,
                 )
                 return 131
 
@@ -541,12 +608,14 @@ def run(config: SupervisorConfig) -> int:
             leftovers, fallback = _kill_tree(process, job)
             exit_code = int(process.wait())
             _wait_tree_dead(process, job)
+            if ts_rejected:
+                _append_note_safe(config, "STOP ts_ns rejected")
             _append_sweep_note(config, leftovers)
             if trigger is None:
                 trigger = "agent_initiated"
                 trigger_at = config._mono_clock()
             if t0 is None:
-                t0 = _resolve_t0(config, trigger_at or config._mono_clock())
+                t0, t0_source, ts_rejected = _resolve_t0(config, trigger_at or config._mono_clock())
             if exit_code != 130 or not _has_verified_halted(config, chain_length_before_run):
                 latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
@@ -556,6 +625,7 @@ def run(config: SupervisorConfig) -> int:
                     hard_after_ms=hard_after_ms,
                     kill_latency_ms=latency_ms,
                     hard_path=True,
+                    t0_source=t0_source,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -570,6 +640,7 @@ def run(config: SupervisorConfig) -> int:
                     process=process,
                     job=job,
                     hard_path=True,
+                    t0_source=t0_source,
                 )
                 return 131
             _latch(
@@ -581,17 +652,21 @@ def run(config: SupervisorConfig) -> int:
                 process=process,
                 job=job,
                 hard_path=False,
+                t0_source=t0_source,
             )
             return 130
         except BaseException as error:
             trigger = trigger or "supervisor_error"
             reason = type(error).__name__
             trigger_at = trigger_at or config._mono_clock()
-            t0 = t0 if t0 is not None else _resolve_t0(config, trigger_at)
+            if t0 is None:
+                t0, t0_source, ts_rejected = _resolve_t0(config, trigger_at)
             if process is not None:
                 leftovers, fallback = _kill_tree(process, job)
                 exit_code = _wait_reap(process)
                 _wait_tree_dead(process, job)
+                if ts_rejected:
+                    _append_note_safe(config, "STOP ts_ns rejected")
                 latency_ms = max(0, int((config._mono_clock() - t0) * 1000))
                 _hard_exit_record(
                     config,
@@ -600,6 +675,7 @@ def run(config: SupervisorConfig) -> int:
                     hard_after_ms=hard_after_ms,
                     kill_latency_ms=latency_ms,
                     hard_path=True,
+                    t0_source=t0_source,
                     process=process,
                     leftovers=leftovers,
                     fallback=fallback,
@@ -614,6 +690,7 @@ def run(config: SupervisorConfig) -> int:
                     process=process,
                     job=job,
                     hard_path=True,
+                    t0_source=t0_source,
                 )
             return 131
     finally:

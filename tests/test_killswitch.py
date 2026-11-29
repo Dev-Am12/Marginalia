@@ -153,6 +153,46 @@ def test_stdin_kill_message_triggers_with_trigger_name(
         assert kill_record.data["reason"] == "KILL message on stdin"
         assert halted_record.data["trigger"] == "user_cancel"
         assert halted_record.data["hard_path"] is False
+        assert halted_record.data["t0_source"] == "detected"
+    finally:
+        stdin_buffer.close()
+        _stop_loop(loop, loop_thread)
+
+
+@pytest.mark.parametrize(
+    ("raw_line", "expected_trigger"),
+    [
+        (b"KILL valid_1-a.b\n", "valid_1-a.b"),
+        (b"KILL has spaces\n", "kill_requested"),
+        (b"KILL " + b"x" * 41 + b"\n", "kill_requested"),
+        (b"KILL " + b"x" * 500 + b"\n", "kill_requested"),
+        (b"KILL bad!char\n", "kill_requested"),
+    ],
+)
+def test_stdin_kill_message_sanitizes_trigger_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_line: bytes,
+    expected_trigger: str,
+) -> None:
+    audit = _audit(tmp_path)
+    kill_switch = KillSwitch(audit)
+    read_fd, write_fd = os.pipe()
+    stdin_buffer = os.fdopen(read_fd, "rb", buffering=0)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stdin_buffer))
+    loop, loop_thread, _ = _start_loop()
+    try:
+        kill_switch.start(loop)
+        os.write(write_fd, raw_line)
+        os.close(write_fd)
+        assert kill_switch.wait_halted(0.6)
+        assert kill_switch.exit_code == 130
+        records = audit.verify().records
+        kill_record = next(item for item in records if item.kind == "KILL")
+        halted_record = next(item for item in records if item.kind == "HALTED")
+        assert kill_record.data["trigger"] == expected_trigger
+        assert halted_record.data["trigger"] == expected_trigger
+        assert halted_record.data["t0_source"] == "detected"
     finally:
         stdin_buffer.close()
         _stop_loop(loop, loop_thread)

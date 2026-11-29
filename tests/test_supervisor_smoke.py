@@ -18,10 +18,13 @@ from marginalia.supervisor.core import (
     StopInfo,
     SupervisorConfig,
     _loop_trigger,
+    _resolve_t0,
+    _send_kill_message,
     parse_stop,
     read_heartbeat,
     reset,
     run,
+    sanitize_trigger,
     write_stop,
 )
 from tests.support.procs import cleanup_pids, pid_alive, wait_until
@@ -36,10 +39,12 @@ def _start(
     *,
     # Loaded Windows CI needs room for the several fsyncs in cooperative shutdown.
     hard_after: float = 5.0,
+    signal_grace: float | None = None,
     wedge: float = 30.0,
     deadline: float | None = None,
     startup_grace: float = 15.0,
     ignore_signals: bool = False,
+    ignore_stdin_kill: bool = False,
 ) -> subprocess.Popen[str]:
     state.mkdir(parents=True, exist_ok=True)
     chain_path = state / "audit.jsonl"
@@ -62,6 +67,8 @@ def _start(
         "--startup-grace-s",
         str(startup_grace),
     ]
+    if signal_grace is not None:
+        command.extend(("--signal-grace-s", str(signal_grace)))
     if deadline is not None:
         command.extend(("--deadline-s", str(deadline)))
     command.extend(
@@ -81,6 +88,8 @@ def _start(
     )
     if ignore_signals:
         command.append("--ignore-signals")
+    if ignore_stdin_kill:
+        command.append("--ignore-stdin-kill")
     if os.name == "nt":
         return subprocess.Popen(  # noqa: S603 - command is an explicit test argv.
             command,
@@ -289,7 +298,7 @@ def test_deadline_triggers_cooperative_kill(tmp_path: Path) -> None:
         assert code == 130, output
         result = _verified_chain(state)
         kill_record = next(record for record in result.records if record.kind == "KILL")
-        assert kill_record.data["trigger"] in {"deadline", "SIGTERM", "SIGBREAK"}
+        assert kill_record.data["trigger"] == "deadline"
         latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
         assert latch["trigger"] == "deadline"
         _assert_tree_dead(state)
@@ -771,10 +780,12 @@ def test_stop_file_t0_used_for_latency_in_latch_and_forced_exit(tmp_path: Path) 
         assert latch["trigger"] == "user_stop"
         assert latch["kill_latency_ms"] >= 550
         assert latch["hard_path"] is False
+        assert latch["t0_source"] == "stop_file_ts_ns"
         halted = next(
             record for record in _verified_chain(state_coop).records if record.kind == "HALTED"
         )
         assert halted.data["hard_path"] is False
+        assert halted.data["t0_source"] == "detected"
         assert type(halted.data["kill_latency_ms"]) is int
     finally:
         cleanup_pids(_read_pids(state_coop))
@@ -795,10 +806,12 @@ def test_stop_file_t0_used_for_latency_in_latch_and_forced_exit(tmp_path: Path) 
         )
         assert forced.data["trigger"] == "user_forced"
         assert forced.data["hard_path"] is True
+        assert forced.data["t0_source"] == "stop_file_ts_ns"
         assert isinstance(forced.data["kill_latency_ms"], int)
         assert forced.data["kill_latency_ms"] >= 550
         latch = json.loads((state_forced / "KILLED.latch").read_text(encoding="utf-8"))
         assert latch["hard_path"] is True
+        assert latch["t0_source"] == "stop_file_ts_ns"
         assert latch["kill_latency_ms"] >= 550
     finally:
         cleanup_pids(_read_pids(state_forced))
@@ -819,10 +832,194 @@ def test_legacy_and_corrupt_stop_files_still_kill(tmp_path: Path, stop_content: 
         assert kill_record.data["trigger"] == "stop_file"
         halted = next(record for record in result.records if record.kind == "HALTED")
         assert halted.data["hard_path"] is False
+        assert halted.data["t0_source"] == "detected"
         assert isinstance(halted.data["kill_latency_ms"], int)
         latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
         assert latch["trigger"] == "stop_file"
         assert latch["hard_path"] is False
+        assert latch["t0_source"] == "detected"
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_signal_fallback_stops_agent_that_ignores_stdin_after_grace(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop", signal_grace=0.3, ignore_stdin_kill=True)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        started_stop = time.monotonic()
+        (state / "STOP").write_text("stop", encoding="ascii")
+        code, output = _finish(process, state, 8)
+        elapsed = time.monotonic() - started_stop
+        assert code == 130, output
+        assert elapsed >= 0.25
+        result = _verified_chain(state)
+        assert result.status == "VERIFIED"
+        kill_record = next(record for record in result.records if record.kind == "KILL")
+        assert kill_record.data["trigger"] in {"SIGTERM", "SIGBREAK"}
+        halted = next(record for record in result.records if record.kind == "HALTED")
+        assert halted.data["t0_source"] == "detected"
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_signal_grace_zero_restores_simultaneous_signal_behavior(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop", signal_grace=0.0)
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        (state / "STOP").write_text("stop", encoding="ascii")
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
+        result = _verified_chain(state)
+        assert result.status == "VERIFIED"
+        kill_record = next(record for record in result.records if record.kind == "KILL")
+        assert kill_record.data["trigger"] in {"stop_file", "SIGTERM", "SIGBREAK"}
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_sanitize_trigger_and_send_kill_message_single_line() -> None:
+    assert sanitize_trigger("valid_Name-1.0", "stop_file") == "valid_Name-1.0"
+    assert sanitize_trigger("a" * 40, "stop_file") == "a" * 40
+    assert sanitize_trigger("a" * 41, "stop_file") == "stop_file"
+    assert sanitize_trigger("bad\nline", "stop_file") == "stop_file"
+    assert sanitize_trigger("has spaces", "stop_file") == "stop_file"
+    assert sanitize_trigger("x" * 500, "stop_file") == "stop_file"
+    assert sanitize_trigger("", "stop_file") == "stop_file"
+    assert sanitize_trigger(None, "stop_file") == "stop_file"
+
+    for bad_trigger in ("bad\nline", "has spaces", "x" * 500):
+        read_fd, write_fd = os.pipe()
+        stdin_writer = os.fdopen(write_fd, "wb", buffering=0)
+        stdin_reader = os.fdopen(read_fd, "rb", buffering=0)
+        try:
+            fake_proc = type("_P", (), {"stdin": stdin_writer})()
+            _send_kill_message(fake_proc, bad_trigger)  # type: ignore[arg-type]
+            payload = stdin_reader.read()
+            assert payload == b"KILL kill_requested\n"
+            assert payload.count(b"\n") == 1
+        finally:
+            stdin_reader.close()
+
+
+@pytest.mark.parametrize("bad_trigger", ["evil\nKILL other", "has spaces", "z" * 500])
+def test_untrusted_stop_trigger_yields_stop_file_end_to_end(
+    tmp_path: Path, bad_trigger: str
+) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop")
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        stop_payload = json.dumps(
+            {
+                "ts_ns": time.time_ns(),
+                "trigger": bad_trigger,
+                "source": "untrusted",
+            }
+        )
+        (state / "STOP").write_text(stop_payload, encoding="utf-8")
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
+        result = _verified_chain(state)
+        kill_record = next(record for record in result.records if record.kind == "KILL")
+        assert kill_record.data["trigger"] == "stop_file"
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["trigger"] == "stop_file"
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+@pytest.mark.parametrize(
+    "bad_ts_ns",
+    [
+        int((1_700_000_000.0 - 86_400.0) * 1_000_000_000),  # past by a day
+        int((1_700_000_000.0 + 2.0) * 1_000_000_000),  # future (+2 s > +1 s)
+        0,
+        -100,
+        "not-an-int",
+        12.5,
+        True,
+    ],
+)
+def test_stop_ts_ns_validation_rejects_out_of_bounds_with_injected_wall_clock(
+    tmp_path: Path, bad_ts_ns: object
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    wall_now = 1_700_000_000.0
+    mono_now = 50.0
+    (state / "STOP").write_text(
+        json.dumps({"ts_ns": bad_ts_ns, "trigger": "user_stop", "source": "test"}),
+        encoding="utf-8",
+    )
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[sys.executable],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        _wall_clock=lambda: wall_now,
+        _mono_clock=lambda: mono_now,
+    )
+    t0, source, rejected = _resolve_t0(config, 49.0)
+    assert t0 == 49.0
+    assert source == "detected"
+    assert rejected is True
+
+
+def test_stop_ts_ns_validation_accepts_fresh_value_with_injected_wall_clock(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    wall_now = 1_700_000_000.0
+    mono_now = 50.0
+    fresh_ns = int((wall_now - 0.5) * 1_000_000_000)
+    (state / "STOP").write_text(
+        json.dumps({"ts_ns": fresh_ns, "trigger": "user_stop", "source": "test"}),
+        encoding="utf-8",
+    )
+    config = SupervisorConfig(
+        state_dir=state,
+        agent_argv=[sys.executable],
+        chain_path=state / "audit.jsonl",
+        anchor_path=state / "anchor.json",
+        _wall_clock=lambda: wall_now,
+        _mono_clock=lambda: mono_now,
+    )
+    t0, source, rejected = _resolve_t0(config, 50.0)
+    assert abs(t0 - 49.5) < 1e-6
+    assert source == "stop_file_ts_ns"
+    assert rejected is False
+
+
+def test_invalid_stop_ts_ns_rejected_and_note_recorded_end_to_end(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    process = _start(state, "coop")
+    try:
+        assert wait_until(lambda: (state / "ready").exists(), 8)
+        past_by_day_ns = time.time_ns() - 86_400 * 1_000_000_000
+        (state / "STOP").write_text(
+            json.dumps({"ts_ns": past_by_day_ns, "trigger": "user_stop", "source": "test"}),
+            encoding="utf-8",
+        )
+        code, output = _finish(process, state, 8)
+        assert code == 130, output
+        result = _verified_chain(state)
+        assert result.status == "VERIFIED"
+        assert any(
+            record.kind == "NOTE" and record.data.get("note") == "STOP ts_ns rejected"
+            for record in result.records
+        )
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["t0_source"] == "detected"
+        assert latch["kill_latency_ms"] < 5000
+        halted = next(record for record in result.records if record.kind == "HALTED")
+        assert halted.data["t0_source"] == "detected"
         _assert_tree_dead(state)
     finally:
         cleanup_pids(_read_pids(state))

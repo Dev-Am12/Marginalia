@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
     )
     parser.add_argument("--ignore-signals", action="store_true")
+    parser.add_argument("--ignore-stdin-kill", action="store_true")
     args = parser.parse_args(argv)
     args.state_dir.mkdir(parents=True, exist_ok=True)
     audit = AuditLog(args.chain, args.anchor)
@@ -158,6 +159,13 @@ def main(argv: list[str] | None = None) -> int:
         heartbeat_writer.stop()
         loop.close()
         return 3
+    if args.ignore_stdin_kill:
+        # Test-only mode: ignore stdin KILL/EOF so signal fallback must stop the agent.
+        def ignore_stdin_lifeline() -> None:
+            while not kill_switch.is_killed():
+                time.sleep(0.05)
+
+        kill_switch._stdin_lifeline = ignore_stdin_lifeline  # type: ignore[method-assign]
     kill_switch.start(loop)
     grandchild = _spawn_grandchild()
     kill_switch.register_child(grandchild)

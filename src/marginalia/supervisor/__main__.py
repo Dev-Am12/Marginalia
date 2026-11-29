@@ -17,6 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--chain", required=True, type=Path)
     run_parser.add_argument("--anchor", required=True, type=Path)
     run_parser.add_argument("--hard-kill-after-s", type=float, default=3.0)
+    run_parser.add_argument("--signal-grace-s", type=float, default=0.3)
     run_parser.add_argument("--wedge-s", type=float, default=10.0)
     run_parser.add_argument("--startup-grace-s", type=float, default=15.0)
     run_parser.add_argument("--deadline-s", type=float)
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("run requires -- AGENT_ARGV...")
     if (
         args.hard_kill_after_s < 0
+        or args.signal_grace_s < 0
         or args.wedge_s <= 0
         or args.startup_grace_s < 0
         or (args.deadline_s is not None and args.deadline_s <= 0)
@@ -45,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
             chain_path=args.chain,
             anchor_path=args.anchor,
             hard_kill_after_s=args.hard_kill_after_s,
+            signal_grace_s=args.signal_grace_s,
             wedge_s=args.wedge_s,
             deadline_s=args.deadline_s,
             startup_grace_s=args.startup_grace_s,

@@ -74,6 +74,21 @@ def _build_parser() -> argparse.ArgumentParser:
     explain_cmd.add_argument("chain", type=Path, help="audit chain JSONL path")
     explain_cmd.add_argument("--anchor", type=Path, default=None, help="audit anchor JSON path")
 
+    monitor_cmd = commands.add_parser("monitor", help="show live status and kill key")
+    monitor_cmd.add_argument("--state-dir", required=True, type=Path, help="state directory")
+    monitor_cmd.add_argument("--chain", required=True, type=Path, help="audit chain JSONL path")
+    monitor_cmd.add_argument("--anchor", type=Path, default=None, help="audit anchor JSON path")
+    monitor_cmd.add_argument("--run-id", type=str, default=None, help="run identifier hint")
+    monitor_cmd.add_argument("--no-live", action="store_true", help="disable rich Live rendering")
+
+    drill_cmd = commands.add_parser("killdrill", help="run the keyless 60s kill-switch drill")
+    drill_cmd.add_argument("--keep", action="store_true", help="preserve temporary drill workspace")
+    drill_cmd.add_argument(
+        "--wedge",
+        action="store_true",
+        help="also verify forced kill on a GIL-wedged agent",
+    )
+
     return parser
 
 
@@ -123,6 +138,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         from marginalia.cli.explain import run_explain
 
         return run_explain(arguments.chain, arguments.anchor)
+    if arguments.command == "monitor":
+        from marginalia.monitor.view import run_monitor
+
+        return run_monitor(
+            state_dir=arguments.state_dir,
+            chain_path=arguments.chain,
+            anchor_path=arguments.anchor,
+            run_id_hint=arguments.run_id,
+            no_live=bool(arguments.no_live),
+        )
+    if arguments.command == "killdrill":
+        from marginalia.launcher.killdrill import run_killdrill
+
+        return run_killdrill(keep=bool(arguments.keep), wedge=bool(arguments.wedge))
     parser.print_help()
     return 0
 

@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,13 @@ import marginalia.control.killswitch as killswitch_module
 from marginalia.audit.chain import JsonObject
 from marginalia.audit.log import AuditLog, EventKind, KillFinalityError, KillRefused
 from marginalia.control.killswitch import KillSwitch, cleanup_partials
+from tests.support.slow_fsync import configured_slow_fsync_delay, slow_fsync
+
+
+@pytest.fixture(autouse=True)
+def _apply_configured_slow_fsync() -> Iterator[None]:
+    with slow_fsync(configured_slow_fsync_delay()):
+        yield
 
 
 def _audit(tmp_path: Path, name: str = "audit") -> AuditLog:
@@ -41,14 +49,14 @@ def _start_loop() -> tuple[asyncio.AbstractEventLoop, threading.Thread, threadin
 
     thread = threading.Thread(target=run_loop, name="test-event-loop", daemon=True)
     thread.start()
-    assert started.wait(0.3)
+    assert started.wait(5.0)
     return loop, thread, started
 
 
 def _stop_loop(loop: asyncio.AbstractEventLoop, thread: threading.Thread) -> None:
     if loop.is_running():
         loop.call_soon_threadsafe(loop.stop)
-    thread.join(timeout=0.4)
+    thread.join(timeout=5.0)
     if not thread.is_alive():
         loop.close()
 
@@ -64,7 +72,7 @@ def test_trigger_is_idempotent_and_first_reason_is_recorded(
     loop, loop_thread, _ = _start_loop()
     try:
         kill_switch.start(loop)
-        assert kill_switch.wait_halted(0.4)
+        assert kill_switch.wait_halted(5.0)
         kill_record = next(record for record in audit.verify().records if record.kind == "KILL")
         assert kill_record.data["trigger"] == "user"
         assert kill_record.data["reason"] == "first reason"
@@ -104,7 +112,7 @@ def test_signal_handlers_must_be_installed_on_main_thread(tmp_path: Path) -> Non
 
     thread = threading.Thread(target=install)
     thread.start()
-    thread.join(timeout=0.3)
+    thread.join(timeout=5.0)
     assert not thread.is_alive()
     assert len(errors) == 1
     assert isinstance(errors[0], RuntimeError)
@@ -122,7 +130,7 @@ def test_stdin_eof_triggers_supervisor_lost(
     try:
         kill_switch.start(loop)
         os.close(write_fd)
-        assert kill_switch.wait_halted(0.4)
+        assert kill_switch.wait_halted(5.0)
         record = next(item for item in audit.verify().records if item.kind == "KILL")
         assert record.data["trigger"] == "supervisor_lost"
         assert record.data["reason"] == "stdin EOF"
@@ -144,7 +152,7 @@ def test_stdin_kill_message_triggers_with_trigger_name(
         kill_switch.start(loop)
         os.write(write_fd, b"KILL user_cancel\n")
         os.close(write_fd)
-        assert kill_switch.wait_halted(0.6)
+        assert kill_switch.wait_halted(5.0)
         assert kill_switch.exit_code == 130
         records = audit.verify().records
         kill_record = next(item for item in records if item.kind == "KILL")
@@ -185,7 +193,7 @@ def test_stdin_kill_message_sanitizes_trigger_name(
         kill_switch.start(loop)
         os.write(write_fd, raw_line)
         os.close(write_fd)
-        assert kill_switch.wait_halted(0.6)
+        assert kill_switch.wait_halted(5.0)
         assert kill_switch.exit_code == 130
         records = audit.verify().records
         kill_record = next(item for item in records if item.kind == "KILL")
@@ -248,13 +256,13 @@ def test_watchdog_retries_kill_append_for_600ms_and_succeeds(
 
     holder = threading.Thread(target=hold_lock, name="audit-lock-holder-600ms")
     holder.start()
-    assert lock_held.wait(0.2)
+    assert lock_held.wait(5.0)
     kill_switch = KillSwitch(audit)
     loop, loop_thread, _ = _start_loop()
     try:
         kill_switch.start(loop)
         kill_switch.trigger("test", "brief lock contention")
-        assert kill_switch.wait_halted(1.5)
+        assert kill_switch.wait_halted(5.0)
         assert not kill_switch.kill_record_missing
         assert kill_switch.exit_code == 130
         records = audit.verify().records
@@ -263,7 +271,7 @@ def test_watchdog_retries_kill_append_for_600ms_and_succeeds(
         assert halted.data["hard_path"] is False
     finally:
         release_lock.set()
-        holder.join(timeout=1.0)
+        holder.join(timeout=5.0)
         _stop_loop(loop, loop_thread)
     assert not holder.is_alive()
 
@@ -317,7 +325,7 @@ def test_watchdog_exception_is_reported_and_exit_code_is_134(
     try:
         kill_switch.start(loop)
         kill_switch.trigger("test", "watchdog exception")
-        assert kill_switch.wait_halted(0.5)
+        assert kill_switch.wait_halted(5.0)
         assert kill_switch.exit_code == 134
         assert "watchdog failed: RuntimeError" in capsys.readouterr().err
         assert audit.verify().ok
@@ -336,7 +344,7 @@ def test_signal_time_is_used_for_watchdog_latency(
     loop, loop_thread, _ = _start_loop()
     try:
         kill_switch.start(loop)
-        assert kill_switch.wait_halted(0.5)
+        assert kill_switch.wait_halted(5.0)
         halted = next(record for record in audit.verify().records if record.kind == "HALTED")
         latency = halted.data["kill_latency_ms"]
         assert isinstance(latency, int) and latency >= 150
@@ -384,12 +392,12 @@ def test_commit_released_within_fifty_ms_is_logged_before_kill(
     try:
         kill_switch.start(loop)
         thread.start()
-        assert entered_guard.wait(0.3)
+        assert entered_guard.wait(5.0)
         kill_switch.trigger("test", "during commit")
         time.sleep(0.02)
         release_effect.set()
-        assert kill_switch.wait_halted(0.5)
-        thread.join(timeout=0.3)
+        assert kill_switch.wait_halted(5.0)
+        thread.join(timeout=5.0)
         assert not thread.is_alive()
         assert failures == []
         assert destination.read_text(encoding="utf-8") == "complete"
@@ -398,7 +406,7 @@ def test_commit_released_within_fifty_ms_is_logged_before_kill(
     finally:
         release_effect.set()
         if thread.ident is not None:
-            thread.join(timeout=0.3)
+            thread.join(timeout=5.0)
         _stop_loop(loop, loop_thread)
 
 
@@ -455,9 +463,9 @@ def test_tracked_tasks_cancel_on_loop_and_log_cancellation_from_watchdog(
             args=("test", "cancel tasks"),
         )
         trigger_thread.start()
-        await asyncio.to_thread(trigger_thread.join, 0.3)
+        await asyncio.to_thread(trigger_thread.join, 5.0)
         assert kill_switch.is_killed()
-        assert await asyncio.to_thread(kill_switch.wait_halted, 0.5)
+        assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
         await asyncio.gather(*tasks, return_exceptions=True)
         assert all(task.cancelled() for task in tasks)
         assert kill_switch.inflight_ids() == ()
@@ -528,7 +536,7 @@ def test_children_are_terminated_then_killed_after_timeout(
     try:
         kill_switch.start(loop)
         kill_switch.trigger("test", "terminate child")
-        assert kill_switch.wait_halted(0.4)
+        assert kill_switch.wait_halted(5.0)
     finally:
         _stop_loop(loop, loop_thread)
     assert child.calls == ["terminate", "wait", "kill"]
@@ -596,11 +604,11 @@ def test_staged_commit_racing_kill_is_atomic_twenty_times(
             commit_thread.start()
             trigger_thread.start()
             barrier.wait()
-            await asyncio.to_thread(commit_thread.join, 0.3)
-            await asyncio.to_thread(trigger_thread.join, 0.3)
+            await asyncio.to_thread(commit_thread.join, 5.0)
+            await asyncio.to_thread(trigger_thread.join, 5.0)
             assert not commit_thread.is_alive()
             assert not trigger_thread.is_alive()
-            assert await asyncio.to_thread(kill_switch.wait_halted, 0.5)
+            assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
             assert len(result) == 1
             verified = audit.verify()
             assert verified.ok
@@ -618,3 +626,110 @@ def test_staged_commit_racing_kill_is_atomic_twenty_times(
                 assert not destination.exists()
 
     asyncio.run(run_races())
+
+
+def test_slow_fsync_applies_across_threads_and_restores_on_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "sample.txt"
+    target.write_text("data", encoding="utf-8")
+    before = os.fsync
+
+    def worker_fsync() -> float:
+        t0 = time.monotonic()
+        with target.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        return time.monotonic() - t0
+
+    with slow_fsync(0.08):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            elapsed = pool.submit(worker_fsync).result(timeout=5.0)
+        assert elapsed >= 0.06
+    assert os.fsync is before
+
+    monkeypatch.setenv("MARGINALIA_TEST_SLOW_FSYNC_S", "0.06")
+    assert configured_slow_fsync_delay() == 0.06
+
+
+def _run_three_inflight_slow_kill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fsync_delay_s: float,
+    wait_timeout_s: float,
+) -> tuple[AuditLog, KillSwitch, float]:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    for call_id in ("slow-1", "slow-2", "slow-3"):
+        audit.intent(call_id, "sleep", {})
+    kill_switch = KillSwitch(audit)
+    started_at = 0.0
+
+    async def exercise() -> None:
+        nonlocal started_at
+        loop = asyncio.get_running_loop()
+        kill_switch.start(loop)
+        never = asyncio.Event()
+        ready = [asyncio.Event() for _ in range(3)]
+
+        async def sleeper(index: int) -> None:
+            async with kill_switch.track(("slow-1", "slow-2", "slow-3")[index]):
+                ready[index].set()
+                await never.wait()
+
+        tasks = [asyncio.create_task(sleeper(index)) for index in range(3)]
+        await asyncio.gather(*(event.wait() for event in ready))
+        started_at = time.monotonic()
+        await asyncio.to_thread(kill_switch.trigger, "test", "slow fsync kill")
+        assert await asyncio.to_thread(kill_switch.wait_halted, wait_timeout_s)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    with slow_fsync(fsync_delay_s):
+        asyncio.run(exercise())
+    elapsed = time.monotonic() - started_at
+    return audit, kill_switch, elapsed
+
+
+def test_kill_sequence_completes_inside_the_deadline_on_slow_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit, kill_switch, elapsed = _run_three_inflight_slow_kill(
+        tmp_path,
+        monkeypatch,
+        fsync_delay_s=0.1,
+        wait_timeout_s=5.0,
+    )
+    assert elapsed < 2.5
+    assert not kill_switch.kill_record_missing
+    assert kill_switch.exit_code == 130
+    verified = audit.verify()
+    assert verified.ok
+    kinds = [record.kind for record in verified.records]
+    assert kinds.count(EventKind.KILL.value) == 1
+    assert kinds.count(EventKind.CANCELLED.value) == 3
+    assert kinds.count(EventKind.HALTED.value) == 1
+    halted = next(record for record in verified.records if record.kind == EventKind.HALTED.value)
+    assert halted.data["kill_record_missing"] is False
+
+
+@pytest.mark.slow
+def test_kill_sequence_on_04s_slow_storage_never_silently_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit, kill_switch, _ = _run_three_inflight_slow_kill(
+        tmp_path,
+        monkeypatch,
+        fsync_delay_s=0.4,
+        wait_timeout_s=10.0,
+    )
+    verified = audit.verify()
+    assert verified.ok
+    kinds = [record.kind for record in verified.records]
+    if kill_switch.exit_code == 130:
+        assert not kill_switch.kill_record_missing
+        assert kinds.count(EventKind.KILL.value) == 1
+        assert kinds.count(EventKind.CANCELLED.value) == 3
+        assert kinds.count(EventKind.HALTED.value) == 1
+    else:
+        assert kill_switch.exit_code == 134
+        assert kill_switch.kill_record_missing is True

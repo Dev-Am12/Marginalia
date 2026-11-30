@@ -1,0 +1,6 @@
+deadlines:
+  - course: CS101
+    title: Term Paper
+    kind: report
+    due: '2026-11-25'
+    weight_pct: 25

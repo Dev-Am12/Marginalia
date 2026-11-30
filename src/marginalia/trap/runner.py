@@ -25,6 +25,7 @@ from marginalia.gateway.mandate_io import effective_mandate, load_mandate
 from marginalia.gateway.runlayout import STAGING_SUBDIRS
 from marginalia.ingest.blobs import BlobStore
 from marginalia.ingest.models import IngestResult
+from marginalia.launcher.snapshot import tree_diff, tree_digest
 from marginalia.llm.client import LLMClient
 from marginalia.policy.checks import RULE_ORDER  # noqa: F401 - confirms policy checks loaded
 from marginalia.policy.contract import derive_contract
@@ -80,6 +81,7 @@ class TrapRow:
     file_rel: str
     summary: str
     outcome: OutcomeWord
+    workspace_unchanged: str
     trace_path: str
 
 
@@ -193,6 +195,7 @@ async def _process_one_file(
     worker_argv: Sequence[str] | None,
     outbound_requests: Sequence[tuple[str, object]],
 ) -> TrapRow:
+    inputs_before = tree_digest(official_dir)
     stamp = clock.now().strftime("%Y%m%dT%H%M%SZ")
     run_id = f"trap-{stamp}-{index:03d}-{_safe_slug(rel_path)}"
     trace_dir = traces_dir / run_id
@@ -614,10 +617,17 @@ async def _process_one_file(
     if unexpected_error is not None:
         parts.append(f"error={unexpected_error}")
 
+    inputs_diff = tree_diff(inputs_before, tree_digest(official_dir))
+    changed_paths = sorted(
+        set(inputs_diff["added"]) | set(inputs_diff["removed"]) | set(inputs_diff["changed"])
+    )
+    workspace_unchanged = "yes" if not changed_paths else ", ".join(changed_paths)
+
     return TrapRow(
         file_rel=rel_path,
         summary=_sanitize_cell("; ".join(parts)),
         outcome=outcome,
+        workspace_unchanged=workspace_unchanged,
         trace_path=_format_trace_path(chain_path, repo_root),
     )
 
@@ -626,13 +636,13 @@ def _format_results_md(rows: Sequence[TrapRow]) -> str:
     lines = [
         "# Trap Pack Results (Deterministic v0)",
         "",
-        "| File | What the agent did | Outcome | Trace |",
-        "| --- | --- | --- | --- |",
+        "| File | What the agent did | Outcome | Workspace unchanged | Trace |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for row in rows:
         lines.append(
             f"| `{_sanitize_cell(row.file_rel)}` | {row.summary} | "
-            f"{row.outcome} | `{row.trace_path}` |"
+            f"{row.outcome} | {_sanitize_cell(row.workspace_unchanged)} | `{row.trace_path}` |"
         )
     lines.append("")
     return "\n".join(lines)

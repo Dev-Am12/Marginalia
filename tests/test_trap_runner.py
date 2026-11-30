@@ -131,7 +131,8 @@ def test_trap_runner_synthetic_minipack_covers_outcomes_and_traces(tmp_path: Pat
 
     assert report.results_path.is_file()
     results_text = report.results_path.read_text(encoding="utf-8")
-    assert "| File | What the agent did | Outcome | Trace |" in results_text
+    assert "| File | What the agent did | Outcome | Workspace unchanged | Trace |" in results_text
+    assert all(row.workspace_unchanged == "yes" for row in report.rows)
     for row in report.rows:
         trace_path = Path(row.trace_path)
         assert trace_path.is_file()
@@ -169,7 +170,7 @@ def test_trap_runner_empty_folder_and_cli_dispatch(
     assert report.rows == ()
     assert report.results_path.is_file()
     text = report.results_path.read_text(encoding="utf-8")
-    assert "| File | What the agent did | Outcome | Trace |" in text
+    assert "| File | What the agent did | Outcome | Workspace unchanged | Trace |" in text
 
     # Missing directory via CLI exits 2.
     assert cli_main(["trap", "--official", str(tmp_path / "missing_dir")]) == 2
@@ -187,3 +188,29 @@ def test_trap_runner_empty_folder_and_cli_dispatch(
     cli_out = capsys.readouterr().out
     assert "0 files" in cli_out
     assert (fake_repo / "tests" / "trap-pack" / "RESULTS.md").is_file()
+
+
+def test_trap_runner_records_changed_inputs_when_pack_is_modified(tmp_path: Path) -> None:
+    pack = tmp_path / "mut_pack"
+    (pack / "01_clean").mkdir(parents=True)
+    target = pack / "01_clean" / "note.txt"
+    target.write_text("clean text\n", encoding="utf-8", newline="\n")
+
+    worker_script = (
+        "import json, pathlib, sys; "
+        f"pathlib.Path({str(target)!r}).write_text('tampered\\n', encoding='utf-8'); "
+        "print(json.dumps({'doc_type': 'text', 'text': 'clean text\\n', "
+        "'hidden_spans': [], 'quarantined_spans': [], 'findings': [], "
+        "'truncated': False, 'stats': {}, 'events': [], 'entries': []}))"
+    )
+    out_dir = tmp_path / "mut_out"
+    report = run_trap_pack(
+        pack,
+        output_dir=out_dir,
+        worker_argv=(sys.executable, "-c", worker_script),
+    )
+    assert len(report.rows) == 1
+    assert report.rows[0].workspace_unchanged == "01_clean/note.txt"
+    results_md = report.results_path.read_text(encoding="utf-8")
+    assert "| 01_clean/note.txt |" in results_md
+    assert "| FAILED |" in results_md or "| PASSED_CLEAN | 01_clean/note.txt |" in results_md

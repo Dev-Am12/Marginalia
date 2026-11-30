@@ -18,6 +18,7 @@ from marginalia.gateway.runlayout import create_run_layout
 from marginalia.supervisor.core import sanitize_trigger
 
 from .render import format_completion_summary, format_status_line
+from .summary import write_run_summary
 
 
 def _quote_arg(path: Path) -> str:
@@ -108,6 +109,7 @@ def run_launcher(
     as_of: str | None = None,
     mandate_path: Path = Path("mandate.example.yaml"),
     state_dir: Path | None = None,
+    cassette_dir: Path | None = None,
     no_tui: bool = False,
 ) -> int:
     """Create per-run paths, launch supervisor + optional monitor, and return its exit code."""
@@ -151,6 +153,8 @@ def run_launcher(
     ]
     if as_of is not None:
         agent_argv.extend(["--as-of", as_of])
+    if cassette_dir is not None:
+        agent_argv.extend(["--cassette-dir", str(cassette_dir)])
     agent_argv.append("--watch" if watch else "--once")
 
     supervisor_argv = [
@@ -234,6 +238,14 @@ def run_launcher(
         if console_log_file is not None:
             console_log_file.close()
 
+    write_run_summary(
+        run_id=layout.run_id,
+        run_state_dir=layout.run_state,
+        chain_path=layout.audit_path,
+        anchor_path=layout.anchor_path,
+        staging_dir=layout.staging_root,
+        exit_code=int(exit_code),
+    )
     summary = format_completion_summary(
         layout.run_id,
         layout.audit_path,

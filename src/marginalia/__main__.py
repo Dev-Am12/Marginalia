@@ -98,6 +98,25 @@ def _build_parser() -> argparse.ArgumentParser:
         help="mandate YAML path",
     )
 
+    demo_cmd = commands.add_parser("demo", help="run the synthetic semester deadline demo")
+    demo_cmd.add_argument(
+        "--llm-mode",
+        choices=("replay", "record", "live"),
+        default="replay",
+        help="LLM execution mode",
+    )
+    demo_cmd.add_argument(
+        "--cassette-dir",
+        type=Path,
+        default=None,
+        help="Replay/record cassette directory",
+    )
+    demo_cmd.add_argument(
+        "--keep",
+        action="store_true",
+        help="preserve temporary demo workspace and outputs",
+    )
+
     return parser
 
 
@@ -165,6 +184,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         from marginalia.trap.runner import run_trap_cli
 
         return run_trap_cli(arguments.official, mandate_path=arguments.mandate)
+    if arguments.command == "demo":
+        from marginalia.launcher.demo import run_demo
+
+        return run_demo(
+            llm_mode=arguments.llm_mode,
+            cassette_dir=arguments.cassette_dir,
+            keep=bool(arguments.keep),
+        )
     parser.print_help()
     return 0
 

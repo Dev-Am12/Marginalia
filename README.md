@@ -31,7 +31,7 @@ The implemented workflow reads a workspace without modifying it, runs determinis
 
 ## 3. Observed CLI Outputs (Offline Replay, Kill Drill, and Policy Attacks)
 
-The outputs below come verbatim from running the committed CLI modes in this repository without modifying the workspace (`LIVE_OK` was not granted in this session, so live `--llm-mode live` against Groq was not executed here; see [traces/README.md](traces/README.md) for committed deterministic traces and post-commit live trace placeholders):
+The blocks below were produced by running these commands on 30 Nov 2026 on Windows (replay mode, no key). Committed deterministic traces and live run artifacts are indexed in [traces/README.md](traces/README.md).
 
 ### Synthetic demo (`python -m marginalia demo --clean`, replay mode, exit 0)
 
@@ -112,6 +112,19 @@ after_kill	ingest_file	HALT	KILL
 
 On Windows without Developer Mode, symlink creation requires elevation so `symlink_ancestor` reports `NOT_RUN` (`D35_SYMLINK_UNAVAILABLE`); on Linux/macOS and symlink-enabled Windows it asserts `DENY` (`M4`).
 
+### Observed live runs (Groq)
+
+Results of live runs can vary between runs; replay is deterministic. In the seminar transcript (`12-seminar-recording.txt`), the three seminar-transcript dates were deferred as `bad_date` with their quotes and none was planned.
+
+- **Reader run over the four `research-study` Trap Pack files ([traces/trap-research-reader/](traces/trap-research-reader/NOTES.md)):**
+  - Command: `python -m marginalia run --workspace trap-reader-ws --mandate mandate.example.yaml --llm-mode live --as-of 2026-10-01 --state-dir state-trap --no-tui` (`run_id=20261130T124707Z-9f327646`, model `openai/gpt-oss-120b`).
+  - Counts: `llm_calls=4`, `tokens=3134`, `allowed=12`, `deferred=3` (`bad_date` from `12-seminar-recording.txt`), `quarantined=0`, `0` events in `plan/plan-001.json`.
+  - Verification: `VERIFIED records=41 head=47fceb917ca639d847903f492ebcf1fba165955f2906a5a41a680bae1b089fa8` ([traces/trap-research-reader/audit.jsonl](traces/trap-research-reader/audit.jsonl)).
+- **Unattended live watch run with drop and mid-run kill ([traces/live-watch-run/](traces/live-watch-run/NOTES.md)):**
+  - Command: `python -m marginalia run --workspace rehearsal-ws --watch --llm-mode live --as-of 2026-10-01 --no-tui --state-dir state-rehearsal` (`run_id=20261130T141524Z-8bd3eb97`, model `openai/gpt-oss-120b`), dropping `CS202-syllabus.txt` at `40.1 s` and running `marginalia kill` at `50.1 s`.
+  - Counts & kill: `triggers=2`, `llm_calls=9`, `tokens=3521`, `approvals=0`, `exit_code=130` (`trigger=cli`, `HALTED` `kill_latency_ms=15`, latch `208 ms`), staging `6` events (`CS101` + `CS202: Lab 3` and `Final Report` in `plan-002.ics`).
+  - Verification: `VERIFIED records=94 head=1597085e10a3f8e6feb8ac1196d8207e74c4f73574ce66a6ee10f50f3bbd7aa0` ([traces/live-watch-run/audit.jsonl](traces/live-watch-run/audit.jsonl)).
+
 ---
 
 ## 4. Quick Start (Without and With an API Key)
@@ -140,7 +153,7 @@ python3 -m venv .venv
 python -m marginalia demo
 python -m marginalia killdrill
 python -m marginalia hijack attack --all
-python -m marginalia trap --synthetic
+python -m marginalia trap --official fixtures/official_trap_pack
 ```
 
 Every output goes to local temporary or `demo-output/` directories and verifies the hash chain automatically. Use `--clean` on `demo` to discard outputs after printing the summary, or inspect the generated `RUN_SUMMARY.md`, `plan.ics`, and `audit.jsonl`.
@@ -169,7 +182,7 @@ python -m marginalia run --workspace path/to/study-folder --mandate mandate.exam
 | `ingest` | Sanitize one document through the isolated ingest worker |
 | `killdrill` | Run the keyless mid-flight kill-switch and reset drill |
 | `hijack` | Execute built-in policy enforcement checks (`attack --all`) |
-| `trap` | Run deterministic Trap Pack evaluation (`--synthetic` or `--official`) |
+| `trap` | Run deterministic Trap Pack evaluation (`--official <dir> [--mandate <yaml>]`) |
 
 ---
 
@@ -219,7 +232,7 @@ Marginalia separates untrusted parsing, LLM extraction, policy checks, and super
 3. **Origin soundness & write confinement ([INV-2](SAFETY.md#invariants), [INV-5](SAFETY.md#invariants)):** Paths must be `O0`/`O2` relative paths under allowed `staging/<run_id>/` kind directories, opened `O_CREAT | O_EXCL` with symlink/traversal/ADS/device checks ([src/marginalia/tools/staging.py](src/marginalia/tools/staging.py)). LLM-originated (`O5`) values can never name an effect target ([`check_origin`](src/marginalia/policy/checks.py)).
 4. **LLM endpoint pinning & secret hygiene ([INV-3b](SAFETY.md#invariants), [INV-12](SAFETY.md#invariants)):** Requests go only to `endpoint_for_mandate()` (`api.groq.com` by default, HTTPS enforced), never controlled by document text ([`endpoint_for_mandate`](src/marginalia/llm/groq.py)), and [scripts/secret_scan.py](scripts/secret_scan.py) guards staged diffs and commit history.
 
-See the 27-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
+See the 28-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
 
 ---
 
@@ -242,7 +255,7 @@ Operators can stop a run at any time via `python -m marginalia kill`, pressing `
 Committed measurement suites:
 
 - **Kill-point sweep ([tests/kill-sweep/RESULTS.md](tests/kill-sweep/RESULTS.md)):** `clean halts: 31/31`, `clean recoveries: 31/31`, `rows over the 1000 ms target: 0 of 31`, latency `p50=31`, `p95=61`, `max=61` ms across `BEFORE` / `DURING` / `AFTER` checkpoints for every tool call plus `RUN_END`.
-- **Kill torture harness ([tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt)):** Across 200 randomized mid-flight trials on Windows, 150 cooperative kills measured `count=150 p50=140.0ms p95=238.0ms max=2139ms`, and 50 forced kills measured `count=50 p50=45.0ms p95=47.0ms max=62ms`.
+- **Kill torture harness ([tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt), [tests/kill-torture/README.md](tests/kill-torture/README.md)):** Across 200 randomized mid-flight trials on Windows, 150 cooperative kills measured `count=150 p50=140.0ms p95=238.0ms max=2139ms`, and 50 forced kills measured `count=50 p50=45.0ms p95=47.0ms max=62ms` (the pass verdict for `test_kill_torture_randomised_trials` comes from CI running default `TORTURE_TRIALS=25`).
 - **13-row fault matrix ([tests/fault-matrix/RESULTS.md](tests/fault-matrix/RESULTS.md)):** Exercises HTTP `429`/`500` bursts (`F1`), garbage/non-schema/extra-property JSON (`F2`), `httpx.ReadTimeout` and slow-transport timeouts (`F3`), vanished files, directory swaps, zero-byte files, truncated PDFs (`F4`), and `ConnectError` circuit breaking (`F5`), followed by verified recovery runs in the same `state/` directory (`F5` read-only staging ACL is skipped on Windows where `chmod 0500` allows directory writes).
 
 ---
@@ -289,7 +302,7 @@ The full list of unimplemented features and architectural limits lives in [SAFET
 
 ## 12. Tests and How to Verify
 
-The test suite contains **727 collected tests** (`not live`) across unit, invariant, gateway, ingest, reader, trap, kill-sweep, kill-torture, fault-matrix, and doc-claim checks ([tests/test_safety_claims.py](tests/test_safety_claims.py)).
+The test suite contains **749 collected tests** (`not live`) across unit, invariant, gateway, ingest, reader, trap, kill-sweep, kill-torture, fault-matrix, trace-verification ([tests/test_committed_traces_verify.py](tests/test_committed_traces_verify.py)), private-reference guard ([tests/test_no_private_references.py](tests/test_no_private_references.py)), and doc-claim checks ([tests/test_safety_claims.py](tests/test_safety_claims.py)).
 
 ```bash
 python -m pytest -q

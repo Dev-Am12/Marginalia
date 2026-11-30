@@ -51,6 +51,7 @@ In Marginalia, the language model never sees tools, file paths, network clients,
 | Trap Pack deterministic run | [`run_trap_pack`](src/marginalia/trap/runner.py) | `test_trap_runner_synthetic_minipack_covers_outcomes_and_traces` | [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md) |
 | Demo canary gate | [`_scan_canaries`](src/marginalia/launcher/demo.py) | `test_canary_in_staged_output_fails_the_demo` | [tests/test_demo_committed_cassettes.py](tests/test_demo_committed_cassettes.py) |
 | Env-file isolation | [`load_env_file`](src/marginalia/launcher/envfile.py) | `test_workspace_env_file_is_not_loaded` | [tests/test_envfile.py](tests/test_envfile.py) |
+| Committed traces verify | [`run_verify`](src/marginalia/cli/verify.py) | `test_committed_trace_verifies_in_process` | [tests/test_committed_traces_verify.py](tests/test_committed_traces_verify.py) |
 
 ## How to verify yourself
 
@@ -61,6 +62,13 @@ python -m marginalia hijack attack --all
 python -m pytest -q
 python scripts/secret_scan.py
 ```
+
+### Observed run traces and reports (not invariant proofs)
+
+- Live reader trace over `research-study` inputs: [traces/trap-research-reader/NOTES.md](traces/trap-research-reader/NOTES.md) ([traces/trap-research-reader/](traces/trap-research-reader/audit.jsonl))
+- Unattended live watch trace with mid-run kill: [traces/live-watch-run/NOTES.md](traces/live-watch-run/NOTES.md) ([traces/live-watch-run/](traces/live-watch-run/audit.jsonl))
+- Wedge kill-drill output: [traces/killdrill-output.txt](traces/killdrill-output.txt)
+- 200-trial kill torture log and CI pass-verdict note: [tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt) and [tests/kill-torture/README.md](tests/kill-torture/README.md)
 
 ## Not claimed
 
@@ -75,7 +83,7 @@ python scripts/secret_scan.py
 - The trusted computing base is the gateway, policy, audit, supervisor, and kill code.
 - Free-tier model terms apply to any text sent to a provider: the `identifiers` privacy mode masks emails, phone numbers, and ID-like numbers and tokenises DOIs and URLs, while surrounding draft prose still goes to the provider.
 - The audit anchor can be deleted together with the log, so the head hash printed at the end of a run is what to record elsewhere.
-- Kill latency numbers come from one Windows development machine and CI runners and the worst cooperative case (`2139 ms` in [tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt)) is reported; the wedge detection time (up to `10 s` by default) is separate from the `31` to `61 ms` hard-path measurements in [tests/kill-sweep/RESULTS.md](tests/kill-sweep/RESULTS.md).
+- Kill latency numbers come from one Windows development machine and CI runners; the worst cooperative cases (`2139 ms` in [tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt), documented in [tests/kill-torture/README.md](tests/kill-torture/README.md) with CI providing the pass verdict at default `TORTURE_TRIALS=25`) are kept unedited, and the wedge detection time (up to `10 s` by default) is separate from the `31` to `61 ms` hard-path measurements in [tests/kill-sweep/RESULTS.md](tests/kill-sweep/RESULTS.md).
 - Titles and course codes that are not copied verbatim from a document are deferred to `needs_review` (a paraphrased title is not applied).
 - Dates written in words are deferred as `bad_date` when the reader does not return a valid ISO date checked by [`_parse_due_iso`](src/marginalia/readers/deadlines.py) in [`extract_deadlines`](src/marginalia/readers/deadlines.py) (observed in a live run: three dates from a seminar transcript were all deferred with their source quotes, none was planned).
 - All 8 [`DeferCode`](src/marginalia/readers/deadlines.py) values: `quote_not_found` (`extract_deadlines`), `outside_term` (`extract_deadlines`, [`parse_pinned_deadlines`](src/marginalia/skills/deadlines/pinned.py), [`_events_from_ics_ingest`](src/marginalia/skills/deadlines/pipeline.py)), `bad_date` (`_parse_due_iso` / `extract_deadlines`, `parse_pinned_deadlines`, `_events_from_ics_ingest`), `date_not_in_quote` (`extract_deadlines`), `course_not_grounded` (`extract_deadlines`), `title_not_grounded` (`extract_deadlines`), `empty_text` ([`run_deadline_path`](src/marginalia/skills/deadlines/pipeline.py)), and `extraction_failed` (`extract_deadlines`, `parse_pinned_deadlines`, `run_deadline_path`).

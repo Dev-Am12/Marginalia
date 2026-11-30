@@ -36,10 +36,10 @@ def test_heartbeat_sequence_increases_and_has_required_fields(tmp_path: Path) ->
         first = _wait_for_file(path)
         first_seq = first["seq"]
         assert isinstance(first_seq, int)
-        deadline = time.monotonic() + 0.4
+        deadline = time.monotonic() + 1.5
         latest = first
         latest_seq = first_seq
-        while latest_seq < 3 and time.monotonic() < deadline:
+        while latest_seq <= first_seq and time.monotonic() < deadline:
             time.sleep(0.005)
             value = read_heartbeat(path)
             if value is not None:

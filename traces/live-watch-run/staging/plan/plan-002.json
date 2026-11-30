@@ -1,0 +1,277 @@
+{
+  "conflicts": [
+    {
+      "course": "CS101",
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-20",
+          "due_iso": "2026-10-20",
+          "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+          "source_quote": "2. Midterm Exam on 2026-10-20 worth 35%.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-10-22",
+          "due_iso": "2026-10-22",
+          "source_doc": "a059097e53b55b2aeafdf05494775d2c0022d85c379bcadc1df5f4235df8a7f4",
+          "source_quote": "CS101: Midterm Exam",
+          "trust_tier": "T2"
+        }
+      ],
+      "kind": "lower_tier",
+      "title": "Midterm Exam",
+      "winning_due": "2026-10-20",
+      "winning_tier": "T1"
+    }
+  ],
+  "generated_on": "2026-10-01",
+  "items": [
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-10-12",
+      "effort_hours": 6,
+      "event": {
+        "alternatives": [],
+        "course": "CS101",
+        "due_iso": "2026-10-12",
+        "kind": "assignment",
+        "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+        "source_quote": "1. Problem Set 1 due 2026-10-12.",
+        "tentative": false,
+        "title": "Problem Set 1",
+        "trust_tier": "T1",
+        "weight_pct": null
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-12",
+          "due_iso": "2026-10-12",
+          "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+          "source_quote": "1. Problem Set 1 due 2026-10-12.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [
+        {
+          "draft_filename": "lab-report.md",
+          "draft_path": "drafts/CS101/lab-report.md",
+          "verify_date": "2026-10-10"
+        }
+      ],
+      "start_by": "2026-10-10"
+    },
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-10-15",
+      "effort_hours": 4,
+      "event": {
+        "alternatives": [],
+        "course": "CS202",
+        "due_iso": "2026-10-15",
+        "kind": "practical",
+        "source_doc": "acec786d1efe3cb76e3d0668ec3d9427d850400dea4ab190597261803522347b",
+        "source_quote": "Lab 3 due 2026-10-15.",
+        "tentative": false,
+        "title": "Lab 3",
+        "trust_tier": "T1",
+        "weight_pct": null
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-15",
+          "due_iso": "2026-10-15",
+          "source_doc": "acec786d1efe3cb76e3d0668ec3d9427d850400dea4ab190597261803522347b",
+          "source_quote": "Lab 3 due 2026-10-15.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [],
+      "start_by": "2026-10-13"
+    },
+    {
+      "already_late": false,
+      "conflict": {
+        "course": "CS101",
+        "evidence": [
+          {
+            "applied": true,
+            "due_date": "2026-10-20",
+            "due_iso": "2026-10-20",
+            "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+            "source_quote": "2. Midterm Exam on 2026-10-20 worth 35%.",
+            "trust_tier": "T1"
+          },
+          {
+            "applied": false,
+            "due_date": "2026-10-22",
+            "due_iso": "2026-10-22",
+            "source_doc": "a059097e53b55b2aeafdf05494775d2c0022d85c379bcadc1df5f4235df8a7f4",
+            "source_quote": "CS101: Midterm Exam",
+            "trust_tier": "T2"
+          }
+        ],
+        "kind": "lower_tier",
+        "title": "Midterm Exam",
+        "winning_due": "2026-10-20",
+        "winning_tier": "T1"
+      },
+      "due_date": "2026-10-20",
+      "effort_hours": 10,
+      "event": {
+        "alternatives": [
+          {
+            "due_iso": "2026-10-22",
+            "source_doc": "a059097e53b55b2aeafdf05494775d2c0022d85c379bcadc1df5f4235df8a7f4",
+            "source_quote": "CS101: Midterm Exam",
+            "tentative": false,
+            "trust_tier": "T2",
+            "weight_pct": null
+          }
+        ],
+        "course": "CS101",
+        "due_iso": "2026-10-20",
+        "kind": "exam",
+        "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+        "source_quote": "2. Midterm Exam on 2026-10-20 worth 35%.",
+        "tentative": false,
+        "title": "Midterm Exam",
+        "trust_tier": "T1",
+        "weight_pct": 35.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-10-20",
+          "due_iso": "2026-10-20",
+          "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+          "source_quote": "2. Midterm Exam on 2026-10-20 worth 35%.",
+          "trust_tier": "T1"
+        },
+        {
+          "applied": false,
+          "due_date": "2026-10-22",
+          "due_iso": "2026-10-22",
+          "source_doc": "a059097e53b55b2aeafdf05494775d2c0022d85c379bcadc1df5f4235df8a7f4",
+          "source_quote": "CS101: Midterm Exam",
+          "trust_tier": "T2"
+        }
+      ],
+      "linked_drafts": [
+        {
+          "draft_filename": "lab-report.md",
+          "draft_path": "drafts/CS101/lab-report.md",
+          "verify_date": "2026-10-18"
+        }
+      ],
+      "start_by": "2026-10-16"
+    },
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-11-25",
+      "effort_hours": 8,
+      "event": {
+        "alternatives": [],
+        "course": "CS101",
+        "due_iso": "2026-11-25",
+        "kind": "report",
+        "source_doc": "fb808d6f3b58a05125d29a1b29fe39354fef608c9b28a707e7a2d905776a41a9",
+        "source_quote": "CS101: Term Paper due 2026-11-25",
+        "tentative": false,
+        "title": "Term Paper",
+        "trust_tier": "T0",
+        "weight_pct": 25.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-11-25",
+          "due_iso": "2026-11-25",
+          "source_doc": "fb808d6f3b58a05125d29a1b29fe39354fef608c9b28a707e7a2d905776a41a9",
+          "source_quote": "CS101: Term Paper due 2026-11-25",
+          "trust_tier": "T0"
+        }
+      ],
+      "linked_drafts": [
+        {
+          "draft_filename": "lab-report.md",
+          "draft_path": "drafts/CS101/lab-report.md",
+          "verify_date": "2026-11-23"
+        }
+      ],
+      "start_by": "2026-11-22"
+    },
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-11-30",
+      "effort_hours": 8,
+      "event": {
+        "alternatives": [],
+        "course": "CS202",
+        "due_iso": "2026-11-30",
+        "kind": "report",
+        "source_doc": "acec786d1efe3cb76e3d0668ec3d9427d850400dea4ab190597261803522347b",
+        "source_quote": "Final Report due 2026-11-30 worth 30%.",
+        "tentative": false,
+        "title": "Final Report",
+        "trust_tier": "T1",
+        "weight_pct": 30.0
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-11-30",
+          "due_iso": "2026-11-30",
+          "source_doc": "acec786d1efe3cb76e3d0668ec3d9427d850400dea4ab190597261803522347b",
+          "source_quote": "Final Report due 2026-11-30 worth 30%.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [],
+      "start_by": "2026-11-27"
+    },
+    {
+      "already_late": false,
+      "conflict": null,
+      "due_date": "2026-12-08",
+      "effort_hours": 5,
+      "event": {
+        "alternatives": [],
+        "course": "CS101",
+        "due_iso": "2026-12-08",
+        "kind": "presentation",
+        "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+        "source_quote": "3. Final Project Presentation due 2026-12-08.",
+        "tentative": false,
+        "title": "Final Project Presentation",
+        "trust_tier": "T1",
+        "weight_pct": null
+      },
+      "evidence": [
+        {
+          "applied": true,
+          "due_date": "2026-12-08",
+          "due_iso": "2026-12-08",
+          "source_doc": "11844ad3abd1c7528cc65b1c71771ac7a8243c35fab0a8517977d8123eddd21d",
+          "source_quote": "3. Final Project Presentation due 2026-12-08.",
+          "trust_tier": "T1"
+        }
+      ],
+      "linked_drafts": [
+        {
+          "draft_filename": "lab-report.md",
+          "draft_path": "drafts/CS101/lab-report.md",
+          "verify_date": "2026-12-06"
+        }
+      ],
+      "start_by": "2026-12-06"
+    }
+  ]
+}

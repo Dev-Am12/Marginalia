@@ -1,0 +1,8 @@
+MODE=live run_id=20261130T141524Z-8bd3eb97 mandate_hash=d2734107c0a3
+Marginalia stopped: trigger=cli latency_ms=208 forced=no leftovers=False chain_head=1597085e10a3f8e6feb8ac1196d8207e74c4f73574ce66a6ee10f50f3bbd7aa0
+env: loaded GROQ_API_KEY from .env
+env: loaded MARGINALIA_MODEL from .env
+env: loaded MARGINALIA_DEV_MODEL from .env
+env: loaded CONTACT_EMAIL from .env
+env: loaded OPENALEX_API_KEY from .env
+Marginalia summary: run_id=20261130T141524Z-8bd3eb97 exit_code=130 status=VERIFIED records=94 chain_head=1597085e10a3f8e6feb8ac1196d8207e74c4f73574ce66a6ee10f50f3bbd7aa0

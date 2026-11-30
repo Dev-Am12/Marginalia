@@ -156,7 +156,7 @@ python -m marginalia hijack attack --all
 python -m marginalia trap --official fixtures/official_trap_pack
 ```
 
-Every output goes to local temporary or `demo-output/` directories and verifies the hash chain automatically. Use `--clean` on `demo` to discard outputs after printing the summary, or inspect the generated `RUN_SUMMARY.md`, `plan.ics`, and `audit.jsonl`.
+Every output from `demo`, `killdrill`, and `hijack` goes to local temporary or `demo-output/` directories and verifies the hash chain automatically. Use `--clean` on `demo` to discard outputs after printing the summary, or inspect the generated `RUN_SUMMARY.md`, `plan.ics`, and `audit.jsonl`. Running `trap --official fixtures/official_trap_pack` overwrites `tests/trap-pack/RESULTS.md` and `tests/trap-pack/traces/` in place (`PASSED_CLEAN=9, QUARANTINED=11` on an LF git checkout where `.eml` CR bytes have been normalised, compared with `PASSED_CLEAN=6, QUARANTINED=14` in the committed file), so run `python -m pytest -q` before `trap --official` (or discard modifications under `tests/trap-pack/` afterwards).
 
 ### Option B: Live runs against Groq free tier
 

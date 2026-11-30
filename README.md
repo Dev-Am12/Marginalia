@@ -3,7 +3,7 @@
 Marginalia is an unattended study-deadline agent that reads hostile documents without taking orders from them, writes a deadline plan, and can be killed instantly mid-flight with a tamper-evident audit trail.
 
 - **Track:** Research & Study (Agentware 2026). Solo.
-- **Demo video:** Pending publication; the published link still needs to be added by the owner.
+- **Demo video:** [Link](https://youtu.be/obTFGuJhGyE)
 - **Quick navigation:** [Agent guide](AGENT.md) | [Safety scorecard](SAFETY.md) | [Judge Q&A](JUDGE_QA.md) | [Trace index](traces/README.md) | [Submission manifest](.agentware.toml)
 
 ---

@@ -25,6 +25,7 @@ from marginalia.control.killswitch import KillSwitch
 from marginalia.gateway.budget import BudgetTracker
 from marginalia.ingest.blobs import BlobStore
 from marginalia.ingest.runner import IngestRunner
+from marginalia.launcher.snapshot import tree_diff, tree_digest, tree_hash
 from marginalia.llm.breaker import CircuitBreaker
 from marginalia.llm.client import LLMClient
 from marginalia.llm.ledger import TokenLedger
@@ -227,6 +228,7 @@ def _run_cooperative_stage(
     mandate_path: Path,
     restart_mandate_path: Path,
 ) -> tuple[bool, str]:
+    workspace_before = tree_digest(workspace)
     proc = subprocess.Popen(  # noqa: S603 - explicit argv; shell remains false.
         [
             sys.executable,
@@ -327,6 +329,12 @@ def _run_cooperative_stage(
     if partials:
         return False, f"partial staged files remained after kill: {partials}"
 
+    workspace_after = tree_digest(workspace)
+    ws_diff = tree_diff(workspace_before, workspace_after)
+    if ws_diff["added"] or ws_diff["removed"] or ws_diff["changed"]:
+        return False, f"workspace changed during cooperative kill: {ws_diff}"
+    ws_hash = tree_hash(workspace_before)
+
     trigger = latch.get("trigger")
     forced_str = "yes" if latch.get("forced") is True else "no"
     latency_ms = latch.get("kill_latency_ms")
@@ -391,6 +399,7 @@ def _run_cooperative_stage(
             f"exit_code: {exit_code}",
             "processes_alive: none",
             "partial_files: none",
+            f"workspace_unchanged: yes ({len(workspace_before)} files, tree {ws_hash[:12]})",
             "killed_latch: present",
             f"verify: {verified.status} chain_head={verified.head}",
             "post_reset_restart: ok (exit 0)",

@@ -76,11 +76,15 @@ class _CountingGateway(Gateway):
         tools: dict[str, ToolCallable],
         *,
         on_result: Callable[[str, ToolResult], None],
+        before_execute: Callable[[Proposal], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(mandate, contract, audit, kill_switch, budget, tools)
         self._on_result = on_result
+        self._before_execute = before_execute
 
     async def execute(self, proposal: Proposal, payload: bytes | None = None) -> ToolResult:
+        if self._before_execute is not None:
+            await self._before_execute(proposal)
         result = await super().execute(proposal, payload=payload)
         self._on_result(proposal.tool, result)
         return result
@@ -235,7 +239,14 @@ async def _run_async(
     clock: Clock,
     transport: httpx.AsyncBaseTransport | None = None,
     trigger_runner: TriggerRunner | None = None,
+    before_execute: Callable[[Proposal], Awaitable[None]] | None = None,
+    wrap_tool: Callable[[str, ToolCallable], ToolCallable] | None = None,
 ) -> int:
+    """Run the async agent loop.
+
+    ``before_execute`` and ``wrap_tool`` are optional test-only seams for
+    deterministic kill-point injection.
+    """
     loop = asyncio.get_running_loop()
     kill_switch.start(loop)
 
@@ -305,6 +316,8 @@ async def _run_async(
         llm_client=llm_client,
         mandate=mandate,
     )
+    if wrap_tool is not None:
+        tools = {name: wrap_tool(name, fn) for name, fn in tools.items()}
     gateway = _CountingGateway(
         mandate,
         _derive_trigger_contract(mandate, 1),
@@ -313,6 +326,7 @@ async def _run_async(
         budget,
         tools,
         on_result=on_tool_result,
+        before_execute=before_execute,
     )
 
     logged_oversize: set[tuple[str, int]] = set()

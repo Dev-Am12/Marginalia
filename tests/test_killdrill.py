@@ -36,6 +36,11 @@ def test_killdrill_cooperative_passes_and_prints_evidence(
     assert "exit_code: 130" in output
     assert "processes_alive: none" in output
     assert "partial_files: none" in output
+    assert re.search(
+        r"^workspace_unchanged: yes \(\d+ files, tree [0-9a-f]{12}\)$",
+        output,
+        re.MULTILINE,
+    )
     assert "killed_latch: present" in output
     assert "verify: VERIFIED chain_head=" in output
     assert "post_reset_restart: ok (exit 0)" in output

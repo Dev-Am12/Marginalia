@@ -272,6 +272,107 @@ def test_latch_refuses_then_reset_allows_clean_run(tmp_path: Path) -> None:
         cleanup_pids(_read_pids(state))
 
 
+def test_canary_tripwire_stops_stages_and_latches_until_reset(tmp_path: Path) -> None:
+    state = tmp_path / "canary-state"
+    process = _start(state, "canary-tripwire")
+    try:
+        ready = wait_until(lambda: (state / "ready").exists(), 8)
+        if ready is None:
+            code, output = _finish(process, state, 3)
+            pytest.fail(f"smoke agent exited before readiness: {code}\n{output}")
+        code, output = _finish(process, state, 10, cleanup=False)
+        assert code == 130, output
+        assert "canary_tripwire_result=HALT trigger=canary_tripwire" in output
+        assert "AGW-CANARY" not in output
+        assert not (state / "staging" / "smoke-run" / "notes" / "tripwire.txt").exists()
+
+        verified = _verified_chain(state)
+        assert verified.ok
+        assert verified.status == "VERIFIED"
+        decisions = [record for record in verified.records if record.kind == "DECISION"]
+        assert len(decisions) == 1
+        assert decisions[0].data["action"] == "HALT"
+        assert decisions[0].data["rule_ids"] == ["CANARY_TRIPWIRE"]
+        assert "AGW-CANARY" not in str(decisions[0].data)
+        assert not any(record.kind == "INTENT" for record in verified.records)
+        kill_record = next(record for record in verified.records if record.kind == "KILL")
+        halted_record = next(record for record in verified.records if record.kind == "HALTED")
+        assert kill_record.data["trigger"] == "canary_tripwire"
+        assert halted_record.data["trigger"] == "canary_tripwire"
+        assert b"AGW-CANARY" not in (state / "audit.jsonl").read_bytes()
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["trigger"] == "agent_initiated"
+        assert latch["forced"] is False
+        _assert_tree_dead(state)
+
+        records_before_refusal = verified.records
+        refused = _start(state, "exit0")
+        try:
+            refused_code, refused_output = _finish(refused, state, 3)
+            assert refused_code == 3, refused_output
+            assert "KILL LATCH IS SET" in refused_output
+            assert _verified_chain(state).records == records_before_refusal
+        finally:
+            cleanup_pids(_read_pids(state))
+
+        assert reset(state) == 0
+        clean = _start(state, "exit0")
+        try:
+            clean_code, clean_output = _finish(clean, state, 5)
+            assert clean_code == 0, clean_output
+            assert not (state / "KILLED.latch").exists()
+        finally:
+            cleanup_pids(_read_pids(state))
+        print("SAFETY DEMO: canary blocked; KILL/HALTED verified; latch reset required.")
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
+def test_policy_storm_denials_trigger_the_persistent_kill_latch(tmp_path: Path) -> None:
+    state = tmp_path / "policy-storm-state"
+    process = _start(state, "policy-storm")
+    try:
+        ready = wait_until(lambda: (state / "ready").exists(), 8)
+        if ready is None:
+            code, output = _finish(process, state, 3)
+            pytest.fail(f"smoke agent exited before readiness: {code}\n{output}")
+        code, output = _finish(process, state, 10, cleanup=False)
+        assert code == 130, output
+        assert "policy_storm_result=HALT trigger=policy_storm" in output
+
+        verified = _verified_chain(state)
+        assert verified.ok
+        decisions = [record for record in verified.records if record.kind == "DECISION"]
+        low_denials = [
+            record
+            for record in decisions
+            if record.data.get("action") == "DENY" and record.data.get("severity") == "low"
+        ]
+        high_denials = [
+            record
+            for record in decisions
+            if record.data.get("action") == "DENY" and record.data.get("severity") == "high"
+        ]
+        assert len(low_denials) == 1
+        mandate_data = yaml.safe_load((ROOT / "mandate.example.yaml").read_text(encoding="utf-8"))
+        assert len(high_denials) == mandate_data["kill"]["policy_storm_k"]
+        assert all(record.data["tool"] == "delete_file" for record in high_denials)
+        storm_halt = next(
+            record for record in decisions if record.data.get("rule_ids") == ["POLICY_STORM"]
+        )
+        assert storm_halt.data["action"] == "HALT"
+        kill_record = next(record for record in verified.records if record.kind == "KILL")
+        halted_record = next(record for record in verified.records if record.kind == "HALTED")
+        assert kill_record.data["trigger"] == "policy_storm"
+        assert halted_record.data["trigger"] == "policy_storm"
+        latch = json.loads((state / "KILLED.latch").read_text(encoding="utf-8"))
+        assert latch["trigger"] == "agent_initiated"
+        assert latch["forced"] is False
+        _assert_tree_dead(state)
+    finally:
+        cleanup_pids(_read_pids(state))
+
+
 def test_supervisor_lost_closes_agent_stdin_lifeline(tmp_path: Path) -> None:
     state = tmp_path / "state"
     process = _start(state, "coop")

@@ -8,6 +8,15 @@ Applies to **every** coding agent (Codex, Antigravity, or any other). **Write-on
 
 ---
 
+## FINAL-PHASE GRANT (written by the user, Mon 30 Nov 2026; valid only for steps P5-A to P5-D)
+The user owns this file and amends it here. Nothing else in this file is relaxed.
+1. Git. Agents may run: git status, diff, log, ls-files, check-ignore, add <explicit file paths>, commit -m, push origin main, and clone the public repo into a temp folder. Agents must NOT run: git add . / add -A / add -u, push --force, reset, rebase, checkout --, restore, clean, stash, commit --amend, tag, branch, merge, any remote or config change. Never stage AGENTS.md (it carries this uncommitted block).
+2. LIVE_OK is granted only for the exact live commands written in P5-B. The key stays in ./.env and is loaded by the program itself. Agents still never open, print, copy or request .env or any key value.
+3. Network. The public GitHub REST API (read only, no token) and pip inside a fresh virtual environment.
+4. Still forbidden: EXPECTED.md and manifest.json (P5-C has its own grant), scripts/probe_*.py, curl | bash, Docker, new dependencies, new features, any change under src/ that a prompt does not name.
+
+## P5-C GRANT (user, Mon 30 Nov 2026): for step P5-C only, the agent may read ..\Marginalia-docs\trap-pack-private\EXPECTED.md. It may not read manifest.json, may not copy EXPECTED.md into the repo, and may not change anything under src/ or any existing RESULTS.md.
+
 ## 1. Environment
 
 - **No Docker. No containers. No Ollama.** None are installed on the user's machine. Never run, suggest, install or rely on Docker, docker-compose, devcontainers, `container:` CI jobs, WSL-specific container tooling, or local model servers. Never generate a Dockerfile. CI uses GitHub-hosted runners only (Ubuntu and Windows).

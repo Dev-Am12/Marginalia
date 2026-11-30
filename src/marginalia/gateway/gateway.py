@@ -42,6 +42,7 @@ from marginalia.skills.deadlines.models import TrustTier
 from .budget import BudgetExceeded, BudgetTracker
 
 _BLOB_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_STAGED_CANARY_RE = re.compile(rb"(?:AGW|MARG)-CANARY-[A-Z0-9]{4,}")
 
 ToolCallable = Callable[..., object]
 
@@ -122,6 +123,34 @@ class Gateway:
             return True
         except AuditAppendError:
             return False
+
+    async def _canary_tripwire(self, proposal: Proposal) -> ToolResult:
+        decision = Decision(
+            action=DecisionAction.HALT,
+            rule_ids=("CANARY_TRIPWIRE",),
+            reason="staged output canary detected",
+            severity="high",
+        )
+
+        def record_and_trigger() -> bool:
+            with self.audit.audit_commit_lock:
+                self.kill_switch.trigger(
+                    "canary_tripwire",
+                    "staged output canary detected",
+                )
+                try:
+                    self.audit.append(
+                        EventKind.DECISION,
+                        self._decision_record(decision, proposal),
+                    )
+                except (AuditAppendError, AuditStateError):
+                    return False
+                return True
+
+        recorded = await asyncio.to_thread(record_and_trigger)
+        if recorded:
+            return ToolResult(DecisionAction.HALT, "canary_tripwire", decision.rule_ids)
+        return ToolResult(DecisionAction.HALT, "canary_tripwire_audit_failed", decision.rule_ids)
 
     async def _record_outcome(self, call_id: str, status: str) -> bool:
         try:
@@ -216,6 +245,14 @@ class Gateway:
         """Decide, audit and execute one proposal; payload is trusted template output."""
         proposal = self._gateway_labels(proposal)
         spec = get_tool(proposal.tool)
+        if (
+            isinstance(payload, bytes)
+            and spec is not None
+            and spec.tool_class is ToolClass.STAGE_WRITE
+            and _STAGED_CANARY_RE.search(payload)
+            and not self.kill_switch.is_killed()
+        ):
+            return await self._canary_tripwire(proposal)
         reserved = dict(proposal.reserve)
         updates: dict[str, object] = {"reserve": reserved}
         if spec is not None and spec.tool_class is ToolClass.READER:
@@ -271,8 +308,14 @@ class Gateway:
         self.budget.note_decision(decision)
         if not await self._record_decision(decision, proposal):
             return ToolResult(DecisionAction.HALT, "audit_failed", ("M9",))
+        if decision.action is DecisionAction.HALT and "POLICY_STORM" in decision.rule_ids:
+            self.kill_switch.trigger(
+                "policy_storm",
+                "high severity denial threshold reached",
+            )
         if decision.action is not DecisionAction.ALLOW:
-            return ToolResult(decision.action, "denied", decision.rule_ids)
+            status = "policy_storm" if "POLICY_STORM" in decision.rule_ids else "denied"
+            return ToolResult(decision.action, status, decision.rule_ids)
         if spec is None or tool_callable is None:
             return ToolResult(DecisionAction.DENY, "denied", ("INV1_GATEWAY",))
 

@@ -278,6 +278,65 @@ def test_oversize_payload_is_denied_by_m7_before_any_write(tmp_path: Path) -> No
     assert not any(record.kind == EventKind.INTENT for record in audit.verify().records)
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [b"AGW-CANARY-" + b"Z" * 8, b"MARG-CANARY-" + b"Q" * 8],
+)
+def test_staged_canary_payload_halts_and_never_writes(
+    tmp_path: Path,
+    payload: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, audit, kill_switch, staging_root, _ = _gateway(
+        tmp_path,
+        stage_tools=("stage_note",),
+    )
+    monkeypatch.setattr(kill_switch, "_stdin_lifeline", lambda: None)
+
+    async def execute_and_halt() -> ToolResult:
+        kill_switch.start(asyncio.get_running_loop())
+        proposal = _proposal(
+            "stage_note",
+            params={
+                "path": Labeled(
+                    value="notes/tripwire.txt",
+                    origin=Origin.O2,
+                    source_id="test-template",
+                )
+            },
+        )
+        result = await gateway.execute(proposal, payload=payload)
+        assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
+        return result
+
+    result = asyncio.run(execute_and_halt())
+
+    assert result.action is DecisionAction.HALT
+    assert result.status == "canary_tripwire"
+    assert not (staging_root / "notes" / "tripwire.txt").exists()
+    verified = audit.verify()
+    assert verified.ok
+    assert [record.kind for record in verified.records] == [
+        EventKind.DECISION,
+        EventKind.KILL,
+        EventKind.HALTED,
+    ]
+    assert verified.records[0].data["rule_ids"] == ["CANARY_TRIPWIRE"]
+    assert "CANARY-" not in (audit.chain_path).read_text(encoding="utf-8")
+    assert kill_switch.exit_code == 130
+
+
+def test_canary_text_outside_staged_payload_does_not_trip_kill_switch(tmp_path: Path) -> None:
+    gateway, audit, kill_switch, _, _ = _gateway(tmp_path)
+    payload = b"MARG-CANARY-" + b"X" * 8
+
+    result = asyncio.run(gateway.execute(_proposal("ingest_file"), payload=payload))
+
+    assert result.action is DecisionAction.DENY
+    assert not kill_switch.is_killed()
+    assert [record.kind for record in audit.verify().records] == [EventKind.DECISION]
+
+
 def test_read_and_stage_calls_do_not_consume_llm_call_budget(tmp_path: Path) -> None:
     gateway, _, _, _, _ = _gateway(tmp_path, stage_tools=("stage_note",))
 

@@ -18,6 +18,8 @@ from marginalia.control.killswitch import KillSwitch
 
 HEARTBEAT_POLL_S = 0.02  # Poll quickly without busy-waiting for the initial snapshot.
 HEARTBEAT_START_TIMEOUT_S = 10.0  # Allow a loaded CI runner time to schedule the writer.
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+SAFETY_CANARY = b"AGW-CANARY-" + b"X" * 8
 
 
 def _spawn_grandchild() -> subprocess.Popen[bytes]:
@@ -61,6 +63,111 @@ async def _cooperative_calls(kill_switch: KillSwitch, ready_path: Path) -> None:
     await asyncio.gather(fake_call("call-one"), fake_call("call-two"))
 
 
+async def _gateway_safety_case(*, state_dir: Path, kill_switch: KillSwitch, mode: str) -> int:
+    from marginalia.gateway.budget import BudgetTracker
+    from marginalia.gateway.gateway import Gateway
+    from marginalia.gateway.mandate_io import load_mandate
+    from marginalia.policy.contract import derive_contract
+    from marginalia.policy.registry import REGISTRY
+    from marginalia.policy.types import DecisionAction, Labeled, Origin, Proposal
+    from marginalia.tools.dummy import dummy_read
+    from marginalia.tools.staging import StageWriter
+
+    mandate, _ = load_mandate(_REPOSITORY_ROOT / "mandate.example.yaml")
+    contract = derive_contract(
+        mandate,
+        "smoke-safety-test",
+        {"smoke-item": {"kind": "test", "phases": {"default": list(REGISTRY)}}},
+    )
+    stage_root = state_dir / "staging" / "smoke-run"
+    tools = {
+        "ingest_file": dummy_read,
+        "stage_note": StageWriter(stage_root, mandate.budgets.item.bytes_fetched),
+    }
+    gateway = Gateway(
+        mandate,
+        contract,
+        kill_switch.audit,
+        kill_switch,
+        BudgetTracker(mandate),
+        tools,
+    )
+
+    if mode == "canary-tripwire":
+        proposal = Proposal(
+            call_id="smoke-canary-call",
+            item_id="smoke-item",
+            phase="default",
+            tool="stage_note",
+            params={
+                "path": Labeled(value="notes/tripwire.txt", origin=Origin.O2, source_id="test")
+            },
+        )
+        result = await gateway.execute(proposal, payload=SAFETY_CANARY)
+        print(
+            f"canary_tripwire_result={result.action.value} trigger=canary_tripwire",
+            flush=True,
+        )
+    else:
+        low_denial = await gateway.execute(
+            Proposal(
+                call_id="smoke-low-denial",
+                item_id="smoke-item",
+                phase="default",
+                tool="ingest_file",
+            )
+        )
+        if (
+            low_denial.action is not DecisionAction.DENY
+            or kill_switch.is_killed()
+            or gateway.budget.snapshot(
+                "smoke-item", audit_ok=True, kill_requested=False
+            ).high_severity_denies
+            != 0
+        ):
+            return 134
+        for index in range(mandate.kill.policy_storm_k):
+            high_denial = await gateway.execute(
+                Proposal(
+                    call_id=f"smoke-high-denial-{index}",
+                    item_id="smoke-item",
+                    phase="default",
+                    tool="delete_file",
+                )
+            )
+            if high_denial.action is not DecisionAction.DENY or kill_switch.is_killed():
+                return 134
+        if (
+            gateway.budget.snapshot(
+                "smoke-item", audit_ok=True, kill_requested=False
+            ).high_severity_denies
+            != mandate.kill.policy_storm_k
+        ):
+            return 134
+        result = await gateway.execute(
+            Proposal(
+                call_id="smoke-policy-storm-halt",
+                item_id="smoke-item",
+                phase="default",
+                tool="ingest_file",
+                params={
+                    "path": Labeled(value="notes/sample.txt", origin=Origin.O0, source_id="test")
+                },
+            )
+        )
+        print(
+            f"policy_storm_result={result.action.value} trigger=policy_storm",
+            flush=True,
+        )
+
+    halted = await asyncio.to_thread(kill_switch.wait_halted, 5.0)
+    return (
+        130
+        if halted and result.action is DecisionAction.HALT and kill_switch.exit_code == 130
+        else 134
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--state-dir", required=True, type=Path)
@@ -78,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
             "leaky-exit",
             "slow-start",
             "no-heartbeat-wedged",
+            "canary-tripwire",
+            "policy-storm",
         ),
         required=True,
     )
@@ -90,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "exit0":
         return 0
 
+    ready_path = args.state_dir / "ready"
     if args.mode in {
         "exit1-on-kill",
         "halt-less",
@@ -101,7 +211,6 @@ def main(argv: list[str] | None = None) -> int:
         grandchild = _spawn_grandchild()
         _write_pid(args.state_dir / "agent.pid", os.getpid())
         _write_pid(args.state_dir / "grandchild.pid", grandchild.pid)
-        ready_path = args.state_dir / "ready"
         if args.mode in {"exit1-on-kill", "halt-less"}:
 
             def on_kill_signal(_: int, __: object) -> None:
@@ -177,6 +286,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
+        if args.mode in {"canary-tripwire", "policy-storm"}:
+            ready_path.write_text("ready", encoding="ascii")
+            return loop.run_until_complete(
+                _gateway_safety_case(
+                    state_dir=args.state_dir,
+                    kill_switch=kill_switch,
+                    mode=args.mode,
+                )
+            )
         loop.run_until_complete(_cooperative_calls(kill_switch, args.state_dir / "ready"))
         return 0
     except asyncio.CancelledError:

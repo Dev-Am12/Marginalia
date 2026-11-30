@@ -1,0 +1,2 @@
+txn_id,date,description,amount_gbp,category
+T-1001,2026-11-02,Groceries Larkfield Market,-64.20,food

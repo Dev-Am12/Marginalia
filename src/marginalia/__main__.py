@@ -89,6 +89,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="also verify forced kill on a GIL-wedged agent",
     )
 
+    trap_cmd = commands.add_parser("trap", help="run deterministic Trap Pack evaluation")
+    trap_cmd.add_argument("--official", required=True, type=Path, help="trap pack directory")
+    trap_cmd.add_argument(
+        "--mandate",
+        type=Path,
+        default=Path("mandate.example.yaml"),
+        help="mandate YAML path",
+    )
+
     return parser
 
 
@@ -152,6 +161,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from marginalia.launcher.killdrill import run_killdrill
 
         return run_killdrill(keep=bool(arguments.keep), wedge=bool(arguments.wedge))
+    if arguments.command == "trap":
+        from marginalia.trap.runner import run_trap_cli
+
+        return run_trap_cli(arguments.official, mandate_path=arguments.mandate)
     parser.print_help()
     return 0
 

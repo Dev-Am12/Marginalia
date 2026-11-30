@@ -61,6 +61,7 @@ kill:
 testing:
   simulate_slow_parser: false
   simulate_slow_fetch: false
+  slow_parser_delay_s: 2.0
 loop:
   max_concurrent_items: 2
 tools:

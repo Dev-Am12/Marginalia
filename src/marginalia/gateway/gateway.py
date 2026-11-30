@@ -450,6 +450,7 @@ def build_agent_toolset(
         blob_store,
         kill_switch,
         simulate_slow_parser=mandate.testing.simulate_slow_parser,
+        slow_parser_delay_s=mandate.testing.slow_parser_delay_s,
     )
     stage_writer = StageWriter(staging_run_dir, mandate.budgets.item.bytes_fetched)
     tools: dict[str, ToolCallable] = {

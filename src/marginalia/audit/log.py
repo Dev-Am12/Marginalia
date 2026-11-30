@@ -140,6 +140,10 @@ class AuditLog:
             if call_id in self._open_intents:
                 raise AuditStateError("call_id already has an open intent")
             return call_id
+        if kind is EventKind.RUN_END:
+            if self._killed:
+                raise KillFinalityError("RUN_END refused after KILL")
+            return None
         if kind in {EventKind.OUTCOME, EventKind.CANCELLED}:
             call_id = self._call_id(data)
             if call_id not in self._open_intents:

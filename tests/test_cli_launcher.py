@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 import pytest
 
@@ -18,6 +21,7 @@ from marginalia.audit import chain
 from marginalia.audit.log import AuditLog, EventKind
 from marginalia.cli.kill import run_kill
 from marginalia.launcher.render import format_status_line, sanitize_terminal_text
+from marginalia.launcher.run import _supervisor_popen_kwargs, run_launcher
 from tests.support.agent_fixtures import (
     REPO_ROOT,
     populate_agent_workspace,
@@ -466,3 +470,145 @@ def test_render_status_and_sanitizer_unit_checks(tmp_path: Path) -> None:
     assert "hb_age=5.0s" in line
     assert "records=1" in line
     assert "last=RUN_START" in line
+
+
+def test_run_launcher_forwards_ctrl_c_once_per_press(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeSupervisorProc:
+        def __init__(self) -> None:
+            self.wait_calls = 0
+            self.signals: list[int] = []
+            self.returncode = 130
+
+        def poll(self) -> int | None:
+            return self.returncode if self.wait_calls >= 3 else None
+
+        def wait(self, timeout: float | None = None) -> int:
+            _ = timeout
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                handler = signal.getsignal(signal.SIGINT)
+                assert callable(handler)
+                handler(signal.SIGINT, None)
+                raise subprocess.TimeoutExpired(cmd="supervisor", timeout=0.25)
+            if self.wait_calls == 2:
+                raise subprocess.TimeoutExpired(cmd="supervisor", timeout=0.25)
+            return self.returncode
+
+        def send_signal(self, sig: int) -> None:
+            self.signals.append(sig)
+
+    run_root = tmp_path / "ctrl_c_root"
+    workspace = run_root / "workspace"
+    workspace.mkdir(parents=True)
+    state_dir = run_root / "state"
+    fake_proc = FakeSupervisorProc()
+    monkeypatch.chdir(run_root)
+    monkeypatch.setattr(
+        "marginalia.launcher.run._spawn_supervisor",
+        lambda _argv: cast(object, fake_proc),
+    )
+
+    code = run_launcher(
+        workspace=workspace,
+        mandate_path=_mandate_path(),
+        state_dir=state_dir,
+        no_tui=True,
+    )
+    assert code == 130
+    assert len(fake_proc.signals) == 1
+
+
+def test_supervisor_popen_kwargs_and_tui_console_log_redirection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain_win = _supervisor_popen_kwargs(platform="win32")
+    assert plain_win["stdin"] == subprocess.DEVNULL
+    assert "stdout" not in plain_win
+    assert "stderr" not in plain_win
+    assert "creationflags" in plain_win
+
+    plain_linux = _supervisor_popen_kwargs(platform="linux")
+    assert plain_linux["stdin"] == subprocess.DEVNULL
+    assert "stdout" not in plain_linux
+    assert "stderr" not in plain_linux
+    assert plain_linux["start_new_session"] is True
+
+    sentinel_stream = cast(IO[bytes], object())
+    tui_win = _supervisor_popen_kwargs(platform="win32", log_stream=sentinel_stream)
+    assert tui_win["stdout"] is sentinel_stream
+    assert tui_win["stderr"] == subprocess.STDOUT
+    assert "creationflags" in tui_win
+
+    tui_linux = _supervisor_popen_kwargs(platform="linux", log_stream=sentinel_stream)
+    assert tui_linux["stdout"] is sentinel_stream
+    assert tui_linux["stderr"] == subprocess.STDOUT
+    assert tui_linux["start_new_session"] is True
+
+    class FakeProc:
+        def __init__(self, code: int = 0) -> None:
+            self.returncode = code
+            self._done = False
+
+        def poll(self) -> int | None:
+            return self.returncode if self._done else None
+
+        def wait(self, timeout: float | None = None) -> int:
+            _ = timeout
+            self._done = True
+            return self.returncode
+
+        def terminate(self) -> None:
+            self._done = True
+
+        def kill(self) -> None:
+            self._done = True
+
+        def send_signal(self, sig: int) -> None:
+            _ = sig
+
+    captured_log_streams: list[IO[bytes] | None] = []
+
+    def fake_spawn_supervisor(
+        argv: list[str], *, log_stream: IO[bytes] | None = None
+    ) -> subprocess.Popen[bytes]:
+        _ = argv
+        captured_log_streams.append(log_stream)
+        return cast(subprocess.Popen[bytes], FakeProc(0))
+
+    run_root = tmp_path / "tui_log_root"
+    workspace = run_root / "workspace"
+    workspace.mkdir(parents=True)
+    state_dir = run_root / "state"
+    monkeypatch.chdir(run_root)
+    monkeypatch.setattr("marginalia.launcher.run._spawn_supervisor", fake_spawn_supervisor)
+    monkeypatch.setattr(
+        "marginalia.launcher.run._spawn_monitor_if_present",
+        lambda **_kwargs: cast(subprocess.Popen[bytes], FakeProc(0)),
+    )
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    code = run_launcher(
+        workspace=workspace,
+        mandate_path=_mandate_path(),
+        state_dir=state_dir,
+        no_tui=False,
+    )
+    assert code == 0
+    assert len(captured_log_streams) == 1
+    assert captured_log_streams[0] is not None
+    log_files = list((state_dir / "runs").glob("*/console.log"))
+    assert len(log_files) == 1
+
+    # Without TUI, no log stream is passed and no console.log is created.
+    captured_log_streams.clear()
+    code_no_tui = run_launcher(
+        workspace=workspace,
+        mandate_path=_mandate_path(),
+        state_dir=tmp_path / "state_no_tui",
+        no_tui=True,
+    )
+    assert code_no_tui == 0
+    assert captured_log_streams == [None]
+    assert list((tmp_path / "state_no_tui" / "runs").glob("*/console.log")) == []

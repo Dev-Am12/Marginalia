@@ -59,7 +59,7 @@ If `git status` shows `.env`, `state/` or a key-looking file as tracked or stage
 ## 7. Security-critical code (extra care)
 
 Security-critical set: `policy/`, `gateway/`, `audit/`, `supervisor/`, `control/`, the `ingest/` worker, `llm/` client, `monitor/` input rendering.
-- Approved subprocess modules: src/marginalia/supervisor/, src/marginalia/ingest/; in tests only tests/test_supervisor_smoke.py and tests/support/.
+- Approved subprocess modules: src/marginalia/supervisor/, src/marginalia/ingest/; in tests only tests/test_supervisor_smoke.py and tests/support/, src/marginalia/launcher/.
 - Never weaken, bypass, stub out or "temporarily disable" a check, invariant, lock or test in this set. Never add a debug flag that skips policy, audit or kill logic.
 - Any change in this set must be listed in your report under **SECURITY-CRITICAL CHANGES**, with the invariant it relates to (INV-1..13) and the test that covers it.
 - Forbidden patterns everywhere: `eval`, `exec`, `pickle`/`marshal` on untrusted data, `shell=True`, `os.system`, `subprocess` outside the approved modules, bare `except:`, `except Exception: pass`, swallowing `CancelledError`, `os.getppid()` for liveness, cross-thread `task.cancel()`, `innerHTML` with untrusted text, secrets in logs, network calls outside the tools and LLM client, free text from documents placed into URLs or paths.

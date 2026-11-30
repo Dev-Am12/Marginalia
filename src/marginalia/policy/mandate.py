@@ -78,6 +78,7 @@ class Kill(FrozenModel):
 class Testing(FrozenModel):
     simulate_slow_parser: bool
     simulate_slow_fetch: bool
+    slow_parser_delay_s: float = Field(default=2.0, ge=0, le=30)
 
 
 class Loop(FrozenModel):

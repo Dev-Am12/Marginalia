@@ -486,6 +486,7 @@ def test_tracked_tasks_cancel_on_loop_and_log_cancellation_from_watchdog(
     halted = next(record for record in result.records if record.kind == EventKind.HALTED.value)
     assert type(halted.data["kill_latency_ms"]) is int
     assert halted.data["hard_path"] is False
+    assert halted.data["cancel_wait_timed_out"] is False
     with pytest.raises(KillFinalityError):
         audit.intent("late", "sleep", {})
 
@@ -733,3 +734,100 @@ def test_kill_sequence_on_04s_slow_storage_never_silently_partial(
     else:
         assert kill_switch.exit_code == 134
         assert kill_switch.kill_record_missing is True
+
+
+def test_watchdog_terminates_children_before_waiting_on_slow_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+
+    class RecordingChild:
+        def __init__(self) -> None:
+            self.running = True
+            self.terminated_at: float | None = None
+
+        def poll(self) -> int | None:
+            return None if self.running else 0
+
+        def terminate(self) -> None:
+            self.terminated_at = time.monotonic()
+            self.running = False
+
+        def wait(self, timeout: float | None = None) -> object:
+            _ = timeout
+            return 0
+
+        def kill(self) -> None:
+            self.running = False
+
+    audit = _audit(tmp_path)
+    audit.intent("slow-cancel", "sleep", {})
+    kill_switch = KillSwitch(audit)
+    child = RecordingChild()
+    kill_switch.register_child(child)
+
+    async def exercise() -> float:
+        loop = asyncio.get_running_loop()
+        kill_switch.start(loop)
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def stuborn_task() -> None:
+            async with kill_switch.track("slow-cancel"):
+                started.set()
+                try:
+                    await never.wait()
+                except asyncio.CancelledError:
+                    await asyncio.sleep(1.5)
+                    raise
+
+        task = asyncio.create_task(stuborn_task())
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        t0 = time.monotonic()
+        kill_switch.trigger("test", "early child termination")
+        assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
+        await asyncio.gather(task, return_exceptions=True)
+        return t0
+
+    t0 = asyncio.run(exercise())
+    assert child.terminated_at is not None
+    assert child.terminated_at - t0 < 0.5
+    halted = next(rec for rec in audit.verify().records if rec.kind == "HALTED")
+    assert halted.data["cancel_wait_timed_out"] is False
+
+
+@pytest.mark.slow
+def test_halted_records_cancel_wait_timed_out_true_when_task_exceeds_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    audit = _audit(tmp_path)
+    audit.intent("stuck-cancel", "sleep", {})
+    kill_switch = KillSwitch(audit, hard_kill_after_s=4.0)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        kill_switch.start(loop)
+        started = asyncio.Event()
+        never = asyncio.Event()
+
+        async def slow_cleanup_task() -> None:
+            async with kill_switch.track("stuck-cancel"):
+                started.set()
+                try:
+                    await never.wait()
+                except asyncio.CancelledError:
+                    await asyncio.sleep(2.4)
+                    raise
+
+        task = asyncio.create_task(slow_cleanup_task())
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        kill_switch.trigger("test", "cancel wait timeout")
+        assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+    verified = audit.verify()
+    assert verified.ok
+    halted = next(rec for rec in verified.records if rec.kind == "HALTED")
+    assert halted.data["cancel_wait_timed_out"] is True

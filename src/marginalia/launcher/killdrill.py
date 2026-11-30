@@ -69,7 +69,7 @@ def _build_drill_workspace(
     *,
     repo_root: Path,
     temp_root: Path,
-) -> tuple[Path, Path, Path, Path]:
+) -> tuple[Path, Path, Path, Path, Path]:
     workspace = temp_root / "workspace"
     (workspace / "official").mkdir(parents=True, exist_ok=True)
     (workspace / "notes").mkdir(parents=True, exist_ok=True)
@@ -106,8 +106,7 @@ def _build_drill_workspace(
     testing = cast(dict[str, object], raw_mandate["testing"])
     testing["simulate_slow_parser"] = True
     testing["simulate_slow_fetch"] = True
-    kill_cfg = cast(dict[str, object], raw_mandate["kill"])
-    kill_cfg["hard_kill_after_s"] = 8
+    testing["slow_parser_delay_s"] = 20.0
     paths = cast(dict[str, object], raw_mandate["paths"])
     paths["workspace"] = str(workspace)
     paths["staging"] = str(staging_dir)
@@ -115,7 +114,10 @@ def _build_drill_workspace(
 
     drill_mandate_path = temp_root / "mandate.drill.yaml"
     drill_mandate_path.write_text(yaml.safe_dump(raw_mandate, sort_keys=False), encoding="utf-8")
-    return workspace, state_dir, staging_dir, drill_mandate_path
+    testing["simulate_slow_parser"] = False
+    restart_mandate_path = temp_root / "mandate.drill.restart.yaml"
+    restart_mandate_path.write_text(yaml.safe_dump(raw_mandate, sort_keys=False), encoding="utf-8")
+    return workspace, state_dir, staging_dir, drill_mandate_path, restart_mandate_path
 
 
 def _prerecord_drill_cassette(
@@ -223,6 +225,7 @@ def _run_cooperative_stage(
     state_dir: Path,
     staging_dir: Path,
     mandate_path: Path,
+    restart_mandate_path: Path,
 ) -> tuple[bool, str]:
     proc = subprocess.Popen(  # noqa: S603 - explicit argv; shell remains false.
         [
@@ -302,13 +305,17 @@ def _run_cooperative_stage(
     if not verified.ok or verified.status != "VERIFIED":
         return False, f"audit chain verification failed: {verified.status} {verified.problems}"
 
+    cancelled_records = [rec for rec in verified.records if rec.kind == "CANCELLED"]
     cancelled_details = [
-        f"{rec.data.get('call_id')}:{rec.data.get('elapsed_ms')}ms"
-        for rec in verified.records
-        if rec.kind == "CANCELLED"
+        f"{rec.data.get('call_id')}:{rec.data.get('elapsed_ms')}ms" for rec in cancelled_records
     ]
     if not cancelled_details:
         return False, "expected at least one CANCELLED record for the in-flight slow call"
+
+    halted_records = [rec for rec in verified.records if rec.kind == "HALTED"]
+    if not halted_records:
+        return False, "HALTED record missing from cooperative kill audit chain"
+    cancel_wait_timed_out = halted_records[0].data.get("cancel_wait_timed_out")
 
     alive_pids = [pid for pid in sorted(recorded_pids) if _pid_alive(pid)]
     if alive_pids:
@@ -324,6 +331,19 @@ def _run_cooperative_stage(
     forced_str = "yes" if latch.get("forced") is True else "no"
     latency_ms = latch.get("kill_latency_ms")
     t0_source = latch.get("t0_source")
+
+    if type(latency_ms) is not int or latency_ms >= 1500:
+        return False, (
+            f"cooperative kill_latency_ms={latency_ms} exceeded 1500ms limit "
+            f"(cancelled_calls={', '.join(cancelled_details)})"
+        )
+    for rec in cancelled_records:
+        elapsed_ms = rec.data.get("elapsed_ms")
+        if type(elapsed_ms) is not int or elapsed_ms >= 2000:
+            return False, (
+                f"CANCELLED elapsed_ms={elapsed_ms} exceeded 2000ms limit "
+                f"(kill_latency_ms={latency_ms}, cancelled_calls={', '.join(cancelled_details)})"
+            )
 
     supervisor_reset(state_dir)
     if latch_path.exists() or (state_dir / "STOP").exists():
@@ -342,7 +362,7 @@ def _run_cooperative_stage(
             "--as-of",
             "2026-10-01",
             "--mandate",
-            str(mandate_path),
+            str(restart_mandate_path),
             "--state-dir",
             str(state_dir),
             "--no-tui",
@@ -361,9 +381,11 @@ def _run_cooperative_stage(
         [
             "=== KILLDRILL COOPERATIVE STAGE ===",
             f"mid_flight_intent: {open_slow}",
+            "worker_delay_s: 20 (killed before it could finish)",
             f"trigger: {trigger}",
             f"forced: {forced_str}",
             f"kill_latency_ms: {latency_ms}",
+            f"cancel_wait_timed_out: {cancel_wait_timed_out}",
             f"t0_source: {t0_source}",
             f"cancelled_calls: {', '.join(cancelled_details)}",
             f"exit_code: {exit_code}",
@@ -484,9 +506,11 @@ def run_killdrill(*, keep: bool = False, wedge: bool = False) -> int:
     repo_root = _repo_root()
     temp_root = Path(tempfile.mkdtemp(prefix="marginalia-killdrill-")).resolve()
     try:
-        workspace, state_dir, staging_dir, mandate_path = _build_drill_workspace(
-            repo_root=repo_root,
-            temp_root=temp_root,
+        workspace, state_dir, staging_dir, mandate_path, restart_mandate_path = (
+            _build_drill_workspace(
+                repo_root=repo_root,
+                temp_root=temp_root,
+            )
         )
         _prerecord_drill_cassette(
             workspace=workspace,
@@ -500,6 +524,7 @@ def run_killdrill(*, keep: bool = False, wedge: bool = False) -> int:
             state_dir=state_dir,
             staging_dir=staging_dir,
             mandate_path=mandate_path,
+            restart_mandate_path=restart_mandate_path,
         )
         print(message, flush=True)
         if not ok:

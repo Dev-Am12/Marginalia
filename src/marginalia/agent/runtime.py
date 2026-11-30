@@ -18,7 +18,7 @@ import httpx
 
 from marginalia import __version__
 from marginalia.audit.chain import JsonObject
-from marginalia.audit.log import AuditLog, EventKind
+from marginalia.audit.log import AuditLog, AuditStateError, EventKind
 from marginalia.clock import Clock, SystemClock
 from marginalia.control.killswitch import KillSwitch
 from marginalia.gateway.budget import BudgetTracker
@@ -371,7 +371,7 @@ async def _run_async(
     try:
         initial = scan_workspace(config.workspace, max_file_bytes=MAX_FILE_BYTES)
         trigger_index = 1
-        await execute_trigger(trigger_index, initial)
+        await asyncio.create_task(execute_trigger(trigger_index, initial))
         last_fp = initial.fingerprint
         last_map = initial.by_path
         pending_fp: tuple[tuple[str, int, int], ...] | None = None
@@ -417,7 +417,7 @@ async def _run_async(
                                 "changed_files": changed,
                             },
                         )
-                        await execute_trigger(trigger_index, current)
+                        await asyncio.create_task(execute_trigger(trigger_index, current))
                         last_fp = current.fingerprint
                         last_map = current.by_path
 
@@ -427,10 +427,14 @@ async def _run_async(
 
         status = "ok" if stats.internal_errors == 0 else "completed_with_errors"
         summary = stats.to_run_end_payload(status=status, budget=budget, head=audit.head)
-        run_end = await audit.append_async(EventKind.RUN_END, summary)
+        try:
+            run_end = await audit.append_async(EventKind.RUN_END, summary)
+        except AuditStateError:
+            if kill_switch.is_killed():
+                await asyncio.to_thread(kill_switch.wait_halted, 2.5)
+                return kill_switch.exit_code
+            raise
         if not config.quiet:
-            sys.stdout.write(json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n")
-        else:
             sys.stdout.write(json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n")
         sys.stdout.write(f"chain_head={run_end.hash}\n")
         sys.stdout.flush()
@@ -464,8 +468,13 @@ def run_agent(
     resolved_clock = _build_clock(config.as_of, clock)
     paths = _resolve_paths(config, resolved_clock)
 
-    _print_banner(config.llm_mode, paths.run_id, mandate_digest)
+    if not config.quiet:
+        _print_banner(config.llm_mode, paths.run_id, mandate_digest)
 
+    testing_payload: JsonObject = {
+        key: format(value, ".15g") if isinstance(value, float) else value
+        for key, value in mandate.testing.model_dump(mode="json").items()
+    }
     audit = AuditLog(paths.chain_path, paths.anchor_path)
     audit.append(
         EventKind.RUN_START,
@@ -477,7 +486,7 @@ def run_agent(
                 "llm_mode": config.llm_mode,
                 "version": __version__,
                 "budgets": mandate.budgets.model_dump(mode="json"),
-                "testing": mandate.testing.model_dump(mode="json"),
+                "testing": testing_payload,
             },
         ),
     )

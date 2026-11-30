@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
 import pytest
 
+from marginalia.agent.__main__ import main as agent_main
 from marginalia.agent.runtime import (
     AgentConfig,
     _build_clock,
@@ -20,9 +22,9 @@ from marginalia.agent.runtime import (
 )
 from marginalia.agent.workspace import scan_workspace
 from marginalia.audit import chain
-from marginalia.audit.log import AuditLog, EventKind
+from marginalia.audit.log import AuditLog, EventKind, KillFinalityError
 from marginalia.clock import FixedClock
-from marginalia.control.killswitch import KillSwitch
+from marginalia.control.killswitch import ChildProcess, KillSwitch
 from marginalia.gateway.budget import BudgetTracker
 from marginalia.gateway.gateway import Gateway, build_agent_toolset
 from marginalia.gateway.mandate_io import effective_mandate, load_mandate
@@ -449,6 +451,317 @@ def test_agent_kill_during_sleeping_llm_call_records_cancelled_and_releases_budg
 
     asyncio.run(exercise_budget())
     assert all(val == 0 for val in budget2._run_reserved.values())
+
+
+def test_real_agent_cooperative_kill_during_slow_ingest_is_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_root = tmp_path / "kill_slow_ingest"
+    workspace = run_root / "workspace"
+    (workspace / "official").mkdir(parents=True)
+    (workspace / "official" / "syllabus.txt").write_text(
+        "CS101 Midterm Exam on 2026-10-16.\n", encoding="utf-8"
+    )
+    mandate_path = _mandate_path()
+    loaded_mandate, _ = load_mandate(mandate_path)
+    slow_mandate = loaded_mandate.model_copy(
+        update={
+            "testing": loaded_mandate.testing.model_copy(
+                update={"simulate_slow_parser": True, "slow_parser_delay_s": 20.0}
+            )
+        }
+    )
+    mandate, mandate_digest = effective_mandate(slow_mandate, {})
+    clock = _build_clock(date(2026, 10, 1), None)
+    monkeypatch.chdir(run_root)
+    monkeypatch.setattr("sys.stdin", None)
+
+    config = AgentConfig(
+        workspace=workspace,
+        mandate_path=mandate_path,
+        llm_mode="replay",
+        as_of=date(2026, 10, 1),
+    )
+    paths = _resolve_paths(config, clock)
+    audit = AuditLog(paths.chain_path, paths.anchor_path)
+    audit.append(EventKind.RUN_START, {"run_id": paths.run_id, "mandate_hash": mandate_digest})
+    kill_switch = KillSwitch(
+        audit,
+        staging_dir=paths.staging_dir,
+        hard_kill_after_s=mandate.kill.hard_kill_after_s,
+    )
+
+    registered_children: list[ChildProcess] = []
+    original_register_child = kill_switch.register_child
+
+    def capture_child(child: ChildProcess) -> None:
+        registered_children.append(child)
+        original_register_child(child)
+
+    monkeypatch.setattr(kill_switch, "register_child", capture_child)
+
+    def open_ingest_call_id() -> str | None:
+        if not paths.chain_path.exists():
+            return None
+        verified = chain.verify(paths.chain_path)
+        open_calls: dict[str, str] = {}
+        for rec in verified.records:
+            cid = rec.data.get("call_id")
+            if not isinstance(cid, str):
+                continue
+            if rec.kind == "INTENT":
+                open_calls[cid] = str(rec.data.get("tool", ""))
+            elif rec.kind in {"OUTCOME", "CANCELLED"}:
+                open_calls.pop(cid, None)
+        for cid, tool in open_calls.items():
+            if tool == "ingest_file":
+                return cid
+        return None
+
+    async def exercise() -> tuple[int, str, float, float]:
+        task = asyncio.create_task(
+            _run_async(
+                config,
+                mandate=mandate,
+                mandate_hash=mandate_digest,
+                paths=paths,
+                audit=audit,
+                kill_switch=kill_switch,
+                clock=clock,
+            )
+        )
+        deadline = time.monotonic() + 10.0
+        target_call_id: str | None = None
+        while time.monotonic() < deadline:
+            cid = open_ingest_call_id()
+            if cid is not None and registered_children:
+                target_call_id = cid
+                break
+            await asyncio.sleep(0.02)
+        assert target_call_id is not None, "timed out waiting for open ingest_file INTENT"
+
+        t0 = time.monotonic()
+        kill_switch.trigger("test_kill", "kill during slow ingest")
+        exit_code = await asyncio.wait_for(task, timeout=10.0)
+        wall_s = time.monotonic() - t0
+        child_deadline = time.monotonic() + 1.0
+        while time.monotonic() < child_deadline:
+            if all(child.poll() is not None for child in registered_children):
+                break
+            await asyncio.sleep(0.02)
+        return exit_code, target_call_id, wall_s, time.monotonic() - t0
+
+    exit_code, target_call_id, wall_s, _ = asyncio.run(exercise())
+    assert exit_code == 130
+    verified = audit.verify()
+    assert verified.ok
+    cancelled = [
+        rec
+        for rec in verified.records
+        if rec.kind == "CANCELLED" and rec.data.get("call_id") == target_call_id
+    ]
+    assert cancelled, f"missing CANCELLED record for {target_call_id}"
+    halted = next(rec for rec in verified.records if rec.kind == "HALTED")
+    kill_latency_ms = halted.data["kill_latency_ms"]
+    assert all(child.poll() is not None for child in registered_children)
+    assert isinstance(kill_latency_ms, int) and kill_latency_ms < 1000, (
+        f"kill_latency_ms={kill_latency_ms}, wall_s={wall_s:.3f}"
+    )
+    assert wall_s < 1.5, f"kill_latency_ms={kill_latency_ms}, wall_s={wall_s:.3f}"
+
+
+def test_agent_main_task_is_not_in_kill_switch_inflight_during_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_root = tmp_path / "inflight_task_check"
+    workspace = run_root / "workspace"
+    (workspace / "official").mkdir(parents=True)
+    (workspace / "official" / "syllabus.txt").write_text(
+        "CS101 Midterm Exam on 2026-10-16.\n", encoding="utf-8"
+    )
+    mandate_path = _mandate_path()
+    loaded_mandate, _ = load_mandate(mandate_path)
+    mandate, mandate_digest = effective_mandate(loaded_mandate, {})
+    clock = _build_clock(date(2026, 10, 1), None)
+    monkeypatch.chdir(run_root)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "M" * 24)
+    monkeypatch.setattr("sys.stdin", None)
+
+    config = AgentConfig(
+        workspace=workspace,
+        mandate_path=mandate_path,
+        llm_mode="live",
+        as_of=date(2026, 10, 1),
+    )
+    paths = _resolve_paths(config, clock)
+    audit = AuditLog(paths.chain_path, paths.anchor_path)
+    audit.append(EventKind.RUN_START, {"run_id": paths.run_id, "mandate_hash": mandate_digest})
+    kill_switch = KillSwitch(
+        audit,
+        staging_dir=paths.staging_dir,
+        hard_kill_after_s=mandate.kill.hard_kill_after_s,
+    )
+
+    observed_inflight_tasks: list[asyncio.Task[object]] = []
+    observed_current_tasks: list[asyncio.Task[object] | None] = []
+    llm_started = asyncio.Event()
+
+    class InspectingTransport(httpx.AsyncBaseTransport):
+        """Fake transport capturing tracked tasks while a gateway call is in flight."""
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            del request
+            with kill_switch._registry_lock:
+                observed_inflight_tasks.extend(
+                    entry.task for entry in kill_switch._inflight.values()
+                )
+            observed_current_tasks.append(asyncio.current_task())
+            llm_started.set()
+            await asyncio.sleep(10.0)
+            return httpx.Response(200, json={"choices": []})
+
+    async def exercise() -> tuple[int, asyncio.Task[int]]:
+        main_task = asyncio.create_task(
+            _run_async(
+                config,
+                mandate=mandate,
+                mandate_hash=mandate_digest,
+                paths=paths,
+                audit=audit,
+                kill_switch=kill_switch,
+                clock=clock,
+                transport=InspectingTransport(),
+            )
+        )
+        await asyncio.wait_for(llm_started.wait(), timeout=5.0)
+        kill_switch.trigger("test_kill", "verify main task is not tracked")
+        exit_code = await asyncio.wait_for(main_task, timeout=5.0)
+        return exit_code, main_task
+
+    exit_code, main_task = asyncio.run(exercise())
+    assert exit_code == 130
+    assert observed_inflight_tasks
+    assert main_task not in observed_inflight_tasks
+    assert observed_current_tasks and observed_current_tasks[0] is not main_task
+    assert observed_current_tasks[0] in observed_inflight_tasks
+
+
+def test_agent_run_end_race_with_kill_returns_130_without_run_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_root = tmp_path / "run_end_race"
+    workspace = run_root / "workspace"
+    cassettes = run_root / "cassettes"
+    mandate_path = _mandate_path()
+    populate_agent_workspace(workspace)
+    prerecord_syllabus_cassette(
+        workspace=workspace,
+        cassette_dir=cassettes,
+        mandate_path=mandate_path,
+        scratch_dir=tmp_path / "rec_scratch",
+    )
+    loaded_mandate, _ = load_mandate(mandate_path)
+    mandate, mandate_digest = effective_mandate(loaded_mandate, {})
+    clock = _build_clock(date(2026, 10, 1), None)
+    monkeypatch.chdir(run_root)
+    monkeypatch.setattr("sys.stdin", None)
+
+    config = AgentConfig(
+        workspace=workspace,
+        mandate_path=mandate_path,
+        cassette_dir=cassettes,
+        llm_mode="replay",
+        as_of=date(2026, 10, 1),
+    )
+    paths = _resolve_paths(config, clock)
+    audit = AuditLog(paths.chain_path, paths.anchor_path)
+    audit.append(EventKind.RUN_START, {"run_id": paths.run_id, "mandate_hash": mandate_digest})
+    kill_switch = KillSwitch(
+        audit,
+        staging_dir=paths.staging_dir,
+        hard_kill_after_s=mandate.kill.hard_kill_after_s,
+    )
+
+    original_append_async = audit.append_async
+
+    async def trigger_at_run_end(kind: EventKind | str, data: dict[str, object]) -> object:
+        if kind == EventKind.RUN_END:
+            kill_switch.trigger("test_kill", "kill racing RUN_END")
+            await asyncio.to_thread(kill_switch.wait_halted, 2.5)
+        return await original_append_async(kind, data)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(audit, "append_async", trigger_at_run_end)
+
+    exit_code = asyncio.run(
+        _run_async(
+            config,
+            mandate=mandate,
+            mandate_hash=mandate_digest,
+            paths=paths,
+            audit=audit,
+            kill_switch=kill_switch,
+            clock=clock,
+        )
+    )
+    assert exit_code == 130
+    verified = audit.verify()
+    assert verified.ok
+    kinds = [rec.kind for rec in verified.records]
+    assert "HALTED" in kinds
+    assert "RUN_END" not in kinds
+    with pytest.raises(KillFinalityError):
+        audit.append(EventKind.RUN_END, {"status": "late"})
+
+
+def test_agent_quiet_suppresses_banner_and_summary_keeps_chain_head_and_run_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_root = tmp_path / "quiet_root"
+    workspace = run_root / "workspace"
+    cassettes = run_root / "cassettes"
+    mandate_path = _mandate_path()
+    populate_agent_workspace(workspace)
+    prerecord_syllabus_cassette(
+        workspace=workspace,
+        cassette_dir=cassettes,
+        mandate_path=mandate_path,
+        scratch_dir=tmp_path / "rec_scratch",
+    )
+    monkeypatch.chdir(run_root)
+    monkeypatch.setattr("sys.stdin", None)
+
+    capsys.readouterr()
+    code = agent_main(
+        [
+            "--workspace",
+            str(workspace),
+            "--mandate",
+            str(mandate_path),
+            "--cassette-dir",
+            str(cassettes),
+            "--as-of",
+            "2026-10-01",
+            "--once",
+            "--llm-mode",
+            "replay",
+            "--run-id",
+            "quiet-run-01",
+            "--quiet",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0, out
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0].startswith("chain_head=")
+    assert "MODE=" not in out
+    assert '"triggers"' not in out
+
+    run_state = run_root / "state" / "runs" / "quiet-run-01"
+    verified = chain.verify(run_state / "audit.jsonl", anchor_path=run_state / "anchor.json")
+    assert verified.ok
+    assert verified.records[-1].kind == "RUN_END"
+    assert lines[0] == f"chain_head={verified.head}"
 
 
 def test_agent_replay_without_cassettes_completes_and_counts_deferred(

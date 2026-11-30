@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from marginalia.__main__ import main as cli_main
@@ -18,11 +20,19 @@ def test_killdrill_cooperative_passes_and_prints_evidence(
     assert code == 0, output
     assert "FAKE MODEL FOR THE DRILL" in output
     assert "=== KILLDRILL COOPERATIVE STAGE ===" in output
+    assert "worker_delay_s: 20 (killed before it could finish)" in output
     assert "trigger: cli" in output
     assert "forced: no" in output
     assert "kill_latency_ms:" in output
+    assert "cancel_wait_timed_out: False" in output
     assert "t0_source:" in output
     assert "cancelled_calls:" in output
+    latency_match = re.search(r"^kill_latency_ms:\s*(\d+)\s*$", output, re.MULTILINE)
+    assert latency_match is not None and int(latency_match.group(1)) < 1500
+    cancelled_match = re.search(r"^cancelled_calls:\s*(.+)$", output, re.MULTILINE)
+    assert cancelled_match is not None
+    elapsed_values = [int(val) for val in re.findall(r":(\d+)ms\b", cancelled_match.group(1))]
+    assert elapsed_values and all(val < 2000 for val in elapsed_values)
     assert "exit_code: 130" in output
     assert "processes_alive: none" in output
     assert "partial_files: none" in output

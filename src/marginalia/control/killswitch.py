@@ -399,6 +399,8 @@ class KillSwitch:
             else:
                 self._kill_record_written = True
 
+            self._terminate_children()
+
             loop = self._loop
             completion: concurrent.futures.Future[None] = concurrent.futures.Future()
             if loop is not None:
@@ -435,6 +437,7 @@ class KillSwitch:
                         "interrupted": interrupted,
                         "partials_removed": partials_removed,
                         "kill_record_missing": self.kill_record_missing,
+                        "cancel_wait_timed_out": self._cancel_wait_timed_out,
                     },
                 ),
                 single_timeout=halted_timeout,

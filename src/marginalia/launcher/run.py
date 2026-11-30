@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, cast
+from typing import IO, Any, cast
 
 from marginalia.clock import SystemClock
 from marginalia.gateway.mandate_io import load_mandate
@@ -47,18 +47,31 @@ def _forward_interrupt(supervisor_proc: subprocess.Popen[bytes]) -> None:
         return
 
 
-def _spawn_supervisor(argv: list[str]) -> subprocess.Popen[bytes]:
-    if sys.platform == "win32":
-        creation_flags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        return subprocess.Popen(  # noqa: S603 - explicit argv; shell remains false.
-            argv,
-            stdin=subprocess.DEVNULL,
-            creationflags=creation_flags,
-        )
-    return subprocess.Popen(  # noqa: S603 - explicit argv; shell remains false.
-        argv,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
+def _supervisor_popen_kwargs(
+    *,
+    platform: str | None = None,
+    log_stream: IO[bytes] | None = None,
+) -> dict[str, Any]:
+    """Build Popen keyword arguments for launching the supervisor process."""
+    target_platform = sys.platform if platform is None else platform
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL}
+    if log_stream is not None:
+        kwargs["stdout"] = log_stream
+        kwargs["stderr"] = subprocess.STDOUT
+    if target_platform == "win32":
+        kwargs["creationflags"] = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    else:
+        kwargs["start_new_session"] = True
+    return kwargs
+
+
+def _spawn_supervisor(
+    argv: list[str], *, log_stream: IO[bytes] | None = None
+) -> subprocess.Popen[bytes]:
+    kwargs = _supervisor_popen_kwargs(log_stream=log_stream)
+    return cast(
+        "subprocess.Popen[bytes]",
+        subprocess.Popen(argv, **kwargs),  # noqa: S603 - explicit argv; shell remains false.
     )
 
 
@@ -159,40 +172,41 @@ def run_launcher(
         *agent_argv,
     ]
 
-    supervisor_proc = _spawn_supervisor(supervisor_argv)
     use_tui = (not no_tui) and sys.stdout.isatty()
+    has_monitor = use_tui and importlib.util.find_spec("marginalia.monitor") is not None
+    console_log_file: IO[bytes] | None = None
     monitor_proc: subprocess.Popen[bytes] | None = None
-    if use_tui:
-        monitor_proc = _spawn_monitor_if_present(
-            state_dir=layout.state_root,
-            chain_path=layout.audit_path,
-            anchor_path=layout.anchor_path,
-            run_id=layout.run_id,
-        )
-
-    interrupt_requested = False
     previous_handler: object = None
     installed_handler = False
-    if threading.current_thread() is threading.main_thread():
-
-        def handle_sigint(_signum: int, _frame: object) -> None:
-            nonlocal interrupt_requested
-            interrupt_requested = True
-            _forward_interrupt(supervisor_proc)
-
-        previous_handler = signal.signal(signal.SIGINT, handle_sigint)
-        installed_handler = True
-
     last_status_at = 0.0
     try:
+        if has_monitor:
+            console_log_file = (layout.run_state / "console.log").open("ab")
+            supervisor_proc = _spawn_supervisor(supervisor_argv, log_stream=console_log_file)
+        else:
+            supervisor_proc = _spawn_supervisor(supervisor_argv)
+
+        if use_tui:
+            monitor_proc = _spawn_monitor_if_present(
+                state_dir=layout.state_root,
+                chain_path=layout.audit_path,
+                anchor_path=layout.anchor_path,
+                run_id=layout.run_id,
+            )
+
+        if threading.current_thread() is threading.main_thread():
+
+            def handle_sigint(_signum: int, _frame: object) -> None:
+                _forward_interrupt(supervisor_proc)
+
+            previous_handler = signal.signal(signal.SIGINT, handle_sigint)
+            installed_handler = True
+
         while True:
             try:
                 exit_code = supervisor_proc.wait(timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
-                if interrupt_requested:
-                    _forward_interrupt(supervisor_proc)
-                    interrupt_requested = False
                 if use_tui and monitor_proc is None:
                     now = time.monotonic()
                     if now - last_status_at >= 1.0:
@@ -217,6 +231,8 @@ def run_launcher(
             except subprocess.TimeoutExpired:
                 monitor_proc.kill()
                 monitor_proc.wait(timeout=2.0)
+        if console_log_file is not None:
+            console_log_file.close()
 
     summary = format_completion_summary(
         layout.run_id,

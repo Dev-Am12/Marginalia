@@ -34,3 +34,5 @@ def test_kill_point_sweep_all_checkpoints_and_recovery(
     assert len(report.rows) == expected_points
     assert report.clean_halts == expected_points
     assert report.clean_recoveries == expected_points
+    assert "target latency ms: <= 1000 (hard limit < 2000)" in markdown
+    assert "rows over the 1000 ms target:" in markdown

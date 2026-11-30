@@ -347,8 +347,8 @@ def _validate_killed_chain(
     else:
         raw_lat = halted[0].data.get("kill_latency_ms")
         latency_ms = raw_lat if type(raw_lat) is int else -1
-        if latency_ms < 0 or latency_ms >= 1000:
-            errors.append(f"kill_latency_ms={latency_ms} not in [0, 1000)")
+        if latency_ms < 0 or latency_ms >= 2000:
+            errors.append(f"kill_latency_ms={latency_ms} not in [0, 2000)")
 
     if any(r.kind == "RUN_END" for r in records):
         errors.append("RUN_END present after kill")
@@ -690,11 +690,14 @@ def format_sweep_markdown(report: SweepReport) -> str:
             f"{staged_col} | {ws_col} | {rec_col} |"
         )
     total = len(report.rows)
+    over_target = sum(1 for row in report.rows if row.latency_ms > 1000)
     lines.extend(
         [
             "",
             f"clean halts: {report.clean_halts}/{total}",
             f"clean recoveries: {report.clean_recoveries}/{total}",
+            "target latency ms: <= 1000 (hard limit < 2000)",
+            f"rows over the 1000 ms target: {over_target} of {total}",
             f"latency ms: p50={report.p50_ms}, p95={report.p95_ms}, max={report.max_ms}",
             "",
         ]

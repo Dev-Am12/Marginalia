@@ -262,6 +262,19 @@ async def run_deadline_path(
             continue
 
         if not blob.text.value.strip():
+            finding_kinds = (
+                ",".join(dict.fromkeys(finding.kind for finding in blob.findings))
+                if blob.findings
+                else "none"
+            )
+            all_defers.append(
+                DeadlineDefer(
+                    code="empty_text",
+                    reason=f"no text extracted from {rel_path}: findings {finding_kinds}",
+                    source_doc=blob.blob_id,
+                    chunk_index=index,
+                )
+            )
             continue
 
         reader_res = await gateway.execute(

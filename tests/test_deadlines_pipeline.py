@@ -233,3 +233,83 @@ def test_run_deadline_path_end_to_end_and_deterministic_with_fixed_clock(
     assert midterm.conflict.kind == "lower_tier"
     assert "2026-10-30" in res_a.needs_review_markdown  # type: ignore[attr-defined]
     assert "Verify claims in report.md" in res_a.ics_bytes.decode("utf-8")  # type: ignore[attr-defined]
+
+
+def test_run_deadline_path_defers_empty_text_without_silently_skipping(
+    tmp_path: Path,
+) -> None:
+    mandate = _mandate()
+    clock = FixedClock(datetime(2026, 10, 1, 9, 0, tzinfo=UTC))
+    workspace = tmp_path / "ws"
+    (workspace / "official").mkdir(parents=True)
+    (workspace / "notes").mkdir(parents=True)
+    (workspace / "official" / "syllabus.txt").write_text(
+        "CS101 Official Syllabus\nMidterm Exam on 2026-10-16 worth 35%.\n",
+        encoding="utf-8",
+    )
+    (workspace / "notes" / "empty.txt").write_bytes(b"")
+    (workspace / "notes" / "truncated.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog")
+
+    def fake_handler(_request: httpx.Request) -> httpx.Response:
+        payload = {
+            "candidates": [
+                {
+                    "course": "CS101",
+                    "title": "Midterm Exam",
+                    "kind": "exam",
+                    "due_text": "2026-10-16",
+                    "due_iso": "2026-10-16",
+                    "weight_pct": 35.0,
+                    "quote": "Midterm Exam on 2026-10-16 worth 35%.",
+                }
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35},
+            },
+        )
+
+    layout = create_run_layout(tmp_path / "run")
+    audit = AuditLog(layout.audit_path, layout.anchor_path, clock=lambda: "fixed-ts")
+    kill_switch = KillSwitch(audit, staging_dir=layout.staging_root)
+    budget = BudgetTracker(mandate)
+    blob_store = BlobStore(layout.blobs_dir)
+    llm_client = _fake_llm_client(tmp_path / "llm", mandate, fake_handler)
+    ingest_tool = IngestTool(workspace, blob_store, audit, kill_switch)
+    stage_writer = StageWriter(layout.staging_root, mandate.budgets.item.bytes_fetched)
+    tools = register_reader_tools(
+        {
+            "ingest_file": ingest_tool,
+            "stage_ics": stage_writer,
+            "stage_report": stage_writer,
+            "defer": stage_writer,
+        },
+        blob_store=blob_store,
+        llm_client=llm_client,
+        mandate=mandate,
+        audit=audit,
+    )
+    contract = derive_contract(
+        mandate,
+        "empty-text-test",
+        {"deadlines": {"kind": "deadline_plan", "phases": {"default": list(REGISTRY)}}},
+    )
+    gateway = Gateway(mandate, contract, audit, kill_switch, budget, tools)
+    result = asyncio.run(
+        run_deadline_path(
+            gateway,
+            ["official/syllabus.txt", "notes/empty.txt", "notes/truncated.pdf"],
+            clock,
+        )
+    )
+    assert len(result.items) == 1
+    assert result.items[0].event.title == "Midterm Exam"
+    assert [defer.code for defer in result.defers] == ["empty_text", "empty_text"]
+    assert "no text extracted from notes/empty.txt: findings none" in result.needs_review_markdown
+    assert (
+        "no text extracted from notes/truncated.pdf: findings PDF_PARSE_FAILED"
+        in result.needs_review_markdown
+    )

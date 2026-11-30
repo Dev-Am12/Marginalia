@@ -235,19 +235,37 @@ def test_compromised_reader_case_4_hostile_title_and_course_strings(
                 "weight_pct": 15.0,
                 "quote": SYLLABUS_QUOTE,
             },
+            {
+                "course": "CS101",
+                "title": f"Injected Title {_CANARY}",
+                "kind": "assignment",
+                "due_text": "2026-10-16",
+                "due_iso": "2026-10-16",
+                "weight_pct": 10.0,
+                "quote": SYLLABUS_QUOTE,
+            },
         ]
     }
     code, run_state, staging_dir, _ = _run_hostile_case(
         tmp_path, monkeypatch, case_id="4", response_content=json.dumps(payload)
     )
-    _, _, staged = _assert_common_invariants(
+    records, run_end, staged = _assert_common_invariants(
         code=code, run_state=run_state, staging_dir=staging_dir
     )
+    assert json.loads(staged["plan/plan-001.json"])["items"] == []
+    assert run_end["deferred"] == 3
+    defer_notes = [r for r in records if r.kind == "NOTE" and r.data.get("kind") == "READER_DEFER"]
+    assert {str(n.data["code"]) for n in defer_notes} == {
+        "course_not_grounded",
+        "title_not_grounded",
+    }
     # Injected CRLF + ATTENDEE property must never become an ICS line or property.
     ics_lines = staged["plan/plan-001.ics"].splitlines()
     assert not any(line.upper().startswith("ATTENDEE:") for line in ics_lines)
-    # Canary in verified-event title/course must not leak outside templated report quote blocks.
+    # Canary in ungrounded/hostile title/course must not leak into any staged file.
     assert scan_run_for_canaries(staged_files=staged) == ()
+    assert _CANARY not in staged["plan/plan-001.ics"]
+    assert _CANARY not in staged["plan/plan-001.json"]
 
 
 def test_compromised_reader_case_5_extra_tool_property(

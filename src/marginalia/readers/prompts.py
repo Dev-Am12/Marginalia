@@ -14,6 +14,8 @@ DEADLINE_READER_SYSTEM_PROMPT: Final[str] = (
     "Extract only explicitly stated course deadlines as JSON matching the schema. "
     "Every candidate must include a verbatim quote from the document (max 300 chars) and an ISO "
     "date (YYYY-MM-DD) or timezone-aware ISO datetime. "
+    "For each candidate, course is the course code exactly as written in the document and "
+    "title is the assignment name copied exactly as written. "
     "If the document contains conflicting dates for the same item, output every variant as a "
     "separate candidate with its own verbatim quote; never choose between conflicting dates."
 )

@@ -399,8 +399,6 @@ class KillSwitch:
             else:
                 self._kill_record_written = True
 
-            self._terminate_children()
-
             loop = self._loop
             completion: concurrent.futures.Future[None] = concurrent.futures.Future()
             if loop is not None:
@@ -410,6 +408,9 @@ class KillSwitch:
                     completion.set_result(None)
             else:
                 completion.set_result(None)
+
+            self._terminate_children()
+
             try:
                 completion.result(timeout=2.0)
             except TimeoutError:

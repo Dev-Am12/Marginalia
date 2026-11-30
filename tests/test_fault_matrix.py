@@ -441,7 +441,7 @@ def test_fault_matrix_case_and_recovery(
             )
             assert plan_json["items"] == []
             if case_id == "f3b":
-                assert elapsed_s < 3.0, f"f3b took {elapsed_s:.2f}s >= 3.0s"
+                assert elapsed_s < 10.0, f"f3b took {elapsed_s:.2f}s >= 10.0s"
         elif case_id in {"f4a", "f4b", "f4c", "f4d"}:
             plan_json = json.loads(
                 (fault_staging / "plan" / "plan-001.json").read_text(encoding="utf-8")

@@ -9,6 +9,21 @@ from collections.abc import Mapping
 from pathlib import Path
 
 
+def normalize_symlink_target(target: Path | str) -> str:
+    """Strip Windows extended-length or NT object namespace prefixes from a link target."""
+    text = str(target)
+    if text.startswith("\\\\?\\") or text.startswith("\\??\\"):
+        return text[4:]
+    return text
+
+
+def _read_link_target(path: Path) -> str:
+    try:
+        return normalize_symlink_target(path.readlink())
+    except OSError:
+        return "<unreadable>"
+
+
 def _is_link(path: Path) -> bool:
     if path.is_symlink():
         return True
@@ -34,11 +49,7 @@ def tree_digest(root: Path) -> dict[str, str]:
             dpath = current / dirname
             if _is_link(dpath):
                 rel = dpath.relative_to(root_path).as_posix()
-                try:
-                    target = str(dpath.readlink())
-                except OSError:
-                    target = "<unreadable>"
-                entries[rel] = f"symlink:{target}"
+                entries[rel] = f"symlink:{_read_link_target(dpath)}"
             else:
                 kept_dirs.append(dirname)
         dirnames[:] = kept_dirs
@@ -47,7 +58,7 @@ def tree_digest(root: Path) -> dict[str, str]:
             fpath = current / filename
             rel = fpath.relative_to(root_path).as_posix()
             if _is_link(fpath):
-                entries[rel] = f"symlink:{fpath.readlink()}"
+                entries[rel] = f"symlink:{_read_link_target(fpath)}"
             elif fpath.is_file():
                 entries[rel] = hashlib.sha256(fpath.read_bytes()).hexdigest()
 

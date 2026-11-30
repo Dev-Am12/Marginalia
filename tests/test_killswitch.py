@@ -831,3 +831,78 @@ def test_halted_records_cancel_wait_timed_out_true_when_task_exceeds_wait(
     assert verified.ok
     halted = next(rec for rec in verified.records if rec.kind == "HALTED")
     assert halted.data["cancel_wait_timed_out"] is True
+
+
+def test_child_termination_cannot_beat_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+
+    class UnblockingChild:
+        def __init__(self, blocker: threading.Event) -> None:
+            self.running = True
+            self._blocker = blocker
+
+        def poll(self) -> int | None:
+            return None if self.running else 0
+
+        def terminate(self) -> None:
+            self.running = False
+            self._blocker.set()
+
+        def wait(self, timeout: float | None = None) -> object:
+            _ = timeout
+            time.sleep(0.01)
+            return 0
+
+        def kill(self) -> None:
+            self.running = False
+            self._blocker.set()
+
+    failures: list[int] = []
+    for iteration in range(50):
+        iter_dir = tmp_path / f"iter_{iteration:02d}"
+        iter_dir.mkdir()
+        audit = _audit(iter_dir)
+        call_id = f"blocked-child-{iteration:02d}"
+        audit.intent(call_id, "ingest_file", {})
+        kill_switch = KillSwitch(audit)
+        blocker = threading.Event()
+        kill_switch.register_child(UnblockingChild(blocker))
+
+        async def exercise(
+            ks: KillSwitch = kill_switch, cid: str = call_id, ev: threading.Event = blocker
+        ) -> None:
+            loop = asyncio.get_running_loop()
+            ks.start(loop)
+            started = asyncio.Event()
+
+            async def worker() -> None:
+                async with ks.track(cid):
+                    started.set()
+                    await asyncio.to_thread(ev.wait)
+
+            task = asyncio.create_task(worker())
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            ks.trigger("test", "child termination race")
+            assert await asyncio.to_thread(ks.wait_halted, 5.0)
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(exercise())
+        verified = audit.verify()
+        assert verified.ok
+        cancelled_calls = [
+            record.data.get("call_id")
+            for record in verified.records
+            if record.kind == EventKind.CANCELLED.value
+        ]
+        halted = next(
+            record for record in verified.records if record.kind == EventKind.HALTED.value
+        )
+        halted_cancelled = halted.data.get("cancelled")
+        if call_id not in cancelled_calls or not (
+            isinstance(halted_cancelled, list) and call_id in halted_cancelled
+        ):
+            failures.append(iteration)
+
+    assert not failures, f"{len(failures)}/50 iterations missed CANCELLED: {failures}"

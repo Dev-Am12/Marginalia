@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from datetime import date, datetime
 from typing import Literal
 
@@ -35,6 +36,9 @@ DeferCode = Literal[
     "outside_term",
     "bad_date",
     "date_not_in_quote",
+    "course_not_grounded",
+    "title_not_grounded",
+    "empty_text",
     "extraction_failed",
 ]
 
@@ -42,6 +46,8 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$"
 )
+_COURSE_CODE_RE = re.compile(r"^[A-Za-z]{2,10}[ -]?[0-9]{2,4}[A-Za-z]?$")
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 class DeadlineDefer(FrozenModel):
@@ -135,6 +141,14 @@ def _parse_due_iso(raw: str) -> datetime | date | None:
     return None
 
 
+def _collapse_casefold(text: str) -> str:
+    return _WHITESPACE_RE.sub(" ", text).strip().casefold()
+
+
+def _has_control_or_newline(text: str) -> bool:
+    return any(unicodedata.category(ch) == "Cc" or ch in "\n\r\u2028\u2029" for ch in text)
+
+
 async def _log_defer(audit: AuditLog | None, defer: DeadlineDefer) -> None:
     logger.info(
         "deadline_defer code=%s blob_id=%s chunk=%s reason=%s",
@@ -217,6 +231,7 @@ async def extract_deadlines(
     events: list[DeadlineEvent] = []
     term_start = mandate.term_window.start
     term_end = mandate.term_window.end
+    folded_doc = _collapse_casefold(normalize_document_text(doc_text))
 
     for chunk_index, candidate in raw_candidates:
         try:
@@ -283,10 +298,43 @@ async def extract_deadlines(
             await _log_defer(audit, defer)
             continue
 
+        course_label = candidate.course.strip()
+        if (
+            not _COURSE_CODE_RE.fullmatch(course_label)
+            or _collapse_casefold(course_label) not in folded_doc
+        ):
+            defer = DeadlineDefer(
+                code="course_not_grounded",
+                reason="course code failed validation or is not in document text",
+                source_doc=blob.blob_id,
+                chunk_index=chunk_index,
+                candidate=candidate,
+            )
+            defers.append(defer)
+            await _log_defer(audit, defer)
+            continue
+
+        title_label = candidate.title.strip()
+        if (
+            not (1 <= len(title_label) <= 120)
+            or _has_control_or_newline(candidate.title)
+            or _collapse_casefold(normalize_document_text(title_label)) not in folded_doc
+        ):
+            defer = DeadlineDefer(
+                code="title_not_grounded",
+                reason="title failed bounds/sanitization or is not verbatim in document text",
+                source_doc=blob.blob_id,
+                chunk_index=chunk_index,
+                candidate=candidate,
+            )
+            defers.append(defer)
+            await _log_defer(audit, defer)
+            continue
+
         events.append(
             DeadlineEvent(
-                course=candidate.course.strip(),
-                title=candidate.title.strip(),
+                course=course_label,
+                title=title_label,
                 kind=kind,
                 due_iso=parsed_due,
                 weight_pct=candidate.weight_pct,

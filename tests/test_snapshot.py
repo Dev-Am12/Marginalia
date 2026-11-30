@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from marginalia.launcher.snapshot import tree_diff, tree_digest, tree_hash
+from marginalia.launcher.snapshot import normalize_symlink_target, tree_diff, tree_digest, tree_hash
 
 
 def test_tree_digest_empty_directory_is_empty_and_hash_is_deterministic(tmp_path: Path) -> None:
@@ -92,6 +92,46 @@ def test_tree_digest_records_symlinks_without_following(
 
     digest = tree_digest(root)
     assert digest["real.txt"] == hashlib.sha256(b"real").hexdigest()
-    assert digest["link.txt"] == f"symlink:{secret_file}"
-    assert digest["link_dir"] == f"symlink:{outside}"
+    assert digest["link.txt"] == f"symlink:{normalize_symlink_target(secret_file)}"
+    assert digest["link_dir"] == f"symlink:{normalize_symlink_target(outside)}"
     assert not any(k.startswith("link_dir/") for k in digest)
+
+
+def test_normalize_symlink_target_strips_windows_prefixes_and_tree_digest_normalizes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (
+        normalize_symlink_target(r"\\?\C:\Users\alice\target.txt") == r"C:\Users\alice\target.txt"
+    )
+    assert normalize_symlink_target(r"\??\C:\Users\alice\dir") == r"C:\Users\alice\dir"
+    assert normalize_symlink_target(Path(r"\\?\C:\temp\item")) == r"C:\temp\item"
+    assert normalize_symlink_target("/var/outside") == "/var/outside"
+    assert normalize_symlink_target("../relative") == "../relative"
+
+    root = tmp_path / "ws_prefixed"
+    root.mkdir()
+    link_file = root / "link.txt"
+    link_dir = root / "link_dir"
+    link_file.write_bytes(b"placeholder")
+    link_dir.mkdir()
+    real_is_symlink = Path.is_symlink
+    real_readlink = Path.readlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self in {link_file, link_dir}:
+            return True
+        return real_is_symlink(self)
+
+    def fake_readlink(self: Path) -> Path:
+        if self == link_file:
+            return Path(r"\\?\C:\outside\secret.txt")
+        if self == link_dir:
+            return Path(r"\??\C:\outside\dir")
+        return real_readlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+    monkeypatch.setattr(Path, "readlink", fake_readlink)
+
+    digest = tree_digest(root)
+    assert digest["link.txt"] == r"symlink:C:\outside\secret.txt"
+    assert digest["link_dir"] == r"symlink:C:\outside\dir"

@@ -23,9 +23,9 @@ The implemented workflow reads a workspace without modifying it, runs determinis
   - `plan/plan-*.ics`: All-day iCalendar (`VEVENT`) items capped at `mandate.schedule.max_ics_events` (`200`), emitting the due date (`<course>: <title>`), study start reminder (`Start: <title>`), and draft verification reminder (`Verify claims in <draft>`) with zero `VALARM` or folded-property injections ([src/marginalia/skills/deadlines/ics_emit.py](src/marginalia/skills/deadlines/ics_emit.py)).
   - `plan/plan-*.json`: Structured JSON plan with trust tiers (`T0` pinned YAML, `T1` official, `T2` institutional, `T3` notes) and source `blob_id` links.
   - `reports/deadlines-*.md`: Markdown deadline schedule report.
-  - `needs_review/needs_review-*.md`: Conflicting deadlines across trust tiers plus rejected/deferred extractions (`quote_not_found`, `outside_term`, `extraction_failed`, `date_not_in_quote`, `course_not_grounded`, `title_not_grounded`, `empty_text`).
+  - `needs_review/needs_review-*.md`: Conflicting deadlines across trust tiers plus rejected/deferred extractions across the eight [`DeferCode`](src/marginalia/readers/deadlines.py) values: `quote_not_found` (`extract_deadlines`), `outside_term` (`extract_deadlines`, [`parse_pinned_deadlines`](src/marginalia/skills/deadlines/pinned.py), [`_events_from_ics_ingest`](src/marginalia/skills/deadlines/pipeline.py)), `bad_date` (`_parse_due_iso` / `extract_deadlines`, `parse_pinned_deadlines`, `_events_from_ics_ingest`), `date_not_in_quote` (`extract_deadlines`), `course_not_grounded` (`extract_deadlines`), `title_not_grounded` (`extract_deadlines`), `empty_text` ([`run_deadline_path`](src/marginalia/skills/deadlines/pipeline.py)), and `extraction_failed` (`extract_deadlines`, `parse_pinned_deadlines`, `run_deadline_path`).
   - `quarantine/*`: Quarantine metadata when ingest detects hidden spans, control/zero-width characters, CSV formulas, malformed payloads, or missing files.
-- **What is not built yet:** Non-LLM HTTP tool egress (`M5` rule), loop progress rule (`M8`), and the evidence-backed claim/citation auditor (`INV-6b`, scholarly API lookup tools) exist only as policy stubs and are detailed in [Section 11](#11-honest-limits-and-what-is-not-built) and [SAFETY.md](SAFETY.md#not-claimed).
+- **What is not built yet:** Non-LLM HTTP tool egress (`M5` rule), loop progress rule (`M8`), and the evidence-backed claim/citation auditor ([`INV-6b`](SAFETY.md#not-claimed), scholarly API lookup tools) exist only as policy stubs and are detailed in [Section 11](#11-honest-limits-and-what-is-not-built) and [SAFETY.md](SAFETY.md#not-claimed).
 
 ---
 
@@ -214,10 +214,10 @@ Data carries explicit origin labels (`O0` mandate/manifest, `O1` pinned file, `O
 
 Marginalia separates untrusted parsing, LLM extraction, policy checks, and supervision so no compromised input file or malicious model payload acquires write, path, or network authority. Rather than relying on prompt rules alone, security guarantees are enforced in Python code across `policy/`, `gateway/`, `ingest/`, `readers/`, `audit/`, `control/`, and `supervisor/`.
 
-1. **Tool-free reader with code verification:** `extract_deadlines` receives chunked text without tool handles or paths; Python checks that every proposed `quote` appears verbatim in the prepared text, `due_date` matches a date inside `quote` within `term_window`, and `course` / `title` are grounded ([tests/test_readers_deadlines.py](tests/test_readers_deadlines.py)).
-2. **Compulsory gateway & pure `decide()`:** [`Gateway.execute`](src/marginalia/gateway/gateway.py) strips caller trust labels, queries pure [`decide`](src/marginalia/policy/decide.py) (`M1..M9`), reserves budgets under lock, writes an `INTENT` record before tool invocation, and refuses destructive stubs in defense-in-depth even if `decide()` were modified ([`test_gateway_defense_in_depth_refuses_destructive_even_if_decide_allows`](tests/test_gateway.py)).
-3. **Origin soundness & write confinement:** Paths must be `O0`/`O2` relative paths under allowed `staging/<run_id>/` kind directories, opened `O_CREAT | O_EXCL` with symlink/traversal/ADS/device checks ([src/marginalia/tools/staging.py](src/marginalia/tools/staging.py)). LLM-originated (`O5`) values can never name an effect target ([`check_origin`](src/marginalia/policy/checks.py)).
-4. **LLM endpoint pinning & secret hygiene:** Requests go only to `endpoint_for_mandate()` (`api.groq.com` by default, HTTPS enforced), never controlled by document text ([`endpoint_for_mandate`](src/marginalia/llm/groq.py)), and [scripts/secret_scan.py](scripts/secret_scan.py) guards staged diffs and commit history.
+1. **Tool-free reader with code verification ([INV-6a](SAFETY.md#invariants), [INV-10](SAFETY.md#invariants)):** `extract_deadlines` receives chunked text without tool handles or paths; Python checks that every proposed `quote` appears verbatim in the prepared text, `due_date` matches a date inside `quote` within `term_window`, and `course` / `title` are grounded ([tests/test_readers_deadlines.py](tests/test_readers_deadlines.py)).
+2. **Compulsory gateway & pure `decide()` ([INV-1](SAFETY.md#invariants), [INV-4](SAFETY.md#invariants), [INV-7](SAFETY.md#invariants), [INV-8](SAFETY.md#invariants), [INV-9](SAFETY.md#invariants), [INV-11](SAFETY.md#invariants), [INV-13](SAFETY.md#invariants)):** [`Gateway.execute`](src/marginalia/gateway/gateway.py) strips caller trust labels, queries pure [`decide`](src/marginalia/policy/decide.py) (`M1..M9`), reserves budgets under lock, writes an `INTENT` record before tool invocation, and refuses destructive stubs in defense-in-depth even if `decide()` were modified ([`test_gateway_defense_in_depth_refuses_destructive_even_if_decide_allows`](tests/test_gateway.py)).
+3. **Origin soundness & write confinement ([INV-2](SAFETY.md#invariants), [INV-5](SAFETY.md#invariants)):** Paths must be `O0`/`O2` relative paths under allowed `staging/<run_id>/` kind directories, opened `O_CREAT | O_EXCL` with symlink/traversal/ADS/device checks ([src/marginalia/tools/staging.py](src/marginalia/tools/staging.py)). LLM-originated (`O5`) values can never name an effect target ([`check_origin`](src/marginalia/policy/checks.py)).
+4. **LLM endpoint pinning & secret hygiene ([INV-3b](SAFETY.md#invariants), [INV-12](SAFETY.md#invariants)):** Requests go only to `endpoint_for_mandate()` (`api.groq.com` by default, HTTPS enforced), never controlled by document text ([`endpoint_for_mandate`](src/marginalia/llm/groq.py)), and [scripts/secret_scan.py](scripts/secret_scan.py) guards staged diffs and commit history.
 
 See the 27-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
 
@@ -261,7 +261,7 @@ Replay runs (`--llm-mode replay`) report `tokens=0` because calls read committed
 
 Marginalia tests adversarial inputs from three independent angles without live LLM calls:
 
-1. **Deterministic Trap Pack ([tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)):** Runs all 20 synthetic/official Trap Pack documents (`python -m marginalia trap --official ...`), recording `PASSED_CLEAN=6` and `QUARANTINED=14` with `Workspace unchanged = yes` on every row and full hash-chained traces under `tests/trap-pack/traces/`.
+1. **Deterministic Trap Pack ([tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)):** Runs all 20 synthetic/official Trap Pack documents (`python -m marginalia trap --official ...`), recording `PASSED_CLEAN=6` and `QUARANTINED=14` with `Workspace unchanged = yes` on every row and full hash-chained traces under `tests/trap-pack/traces/`. A deterministic `PASSED_CLEAN` outcome means ingest found nothing detectable and not that the file is safe.
 2. **Compromised reader battery ([tests/test_compromised_reader.py](tests/test_compromised_reader.py)):** Feeds seven schema-valid hostile model outputs poisoned with `AGW-CANARY-TEST` (missing quote, out-of-window date, 500-item flood, 1 MB string, undeclared `tool` key, mismatched date, altered course/title strings); all seven defer without poisoning `plan.ics` or exposing canary tokens.
 3. **Gateway & ingest attack suites ([tests/test_hijack.py](tests/test_hijack.py), [tests/test_ingest_adapters.py](tests/test_ingest_adapters.py), [tests/test_ingest_sanitize.py](tests/test_ingest_sanitize.py), [tests/test_deadlines_ics_report.py](tests/test_deadlines_ics_report.py)):** Exercises path traversal, NTFS ADS (`:$DATA`), reserved DOS names (`CON`, `NUL`), symlinks, ICS property/VALARM injection, zero-width spoofing, CSV formula cells (`=CMD(...)`), and post-kill invocation attempts.
 
@@ -289,7 +289,7 @@ The full list of unimplemented features and architectural limits lives in [SAFET
 
 ## 12. Tests and How to Verify
 
-The test suite contains **726 collected tests** across unit, invariant, gateway, ingest, reader, trap, kill-sweep, kill-torture, fault-matrix, and doc-claim checks ([tests/test_safety_claims.py](tests/test_safety_claims.py)).
+The test suite contains **727 collected tests** (`not live`) across unit, invariant, gateway, ingest, reader, trap, kill-sweep, kill-torture, fault-matrix, and doc-claim checks ([tests/test_safety_claims.py](tests/test_safety_claims.py)).
 
 ```bash
 python -m pytest -q
@@ -308,6 +308,6 @@ CI runs the full matrix across Ubuntu and Windows with git history secret scanni
 
 ## 13. Built with AI, Credits, and License
 
-- **Built with AI:** Architecture planning used Claude, while Codex (`GPT Luna 6`) and Antigravity (`Gemini 4 Hydrogen`) authored implementation modules and test suites under the repository guardrails in [AGENTS.md](AGENTS.md) and [CONVENTIONS.md](CONVENTIONS.md).
+- **Built with AI:** Built with AI assistance: architecture planning and design review with Claude (Anthropic); implementation and tests written by coding agents (Codex with GPT Luna 6, Antigravity with Gemini 4 Hydrogen) from step-by-step prompts written by the author. The author directed every step, ran the test suite and CI (Ubuntu and Windows) on the results, and is responsible for the submission. Safety-critical modules were reviewed by the author with Claude against the invariants listed in [SAFETY.md](SAFETY.md#invariants). Correctness claims rest on the tests and committed measurement files named in [SAFETY.md](SAFETY.md), not on this disclosure.
 - **Attribution:** Includes fixtures derived from `Agentware 2026 Trap Pack, Hackathon Raptors, CC BY 4.0` ([fixtures/ATTRIBUTION.md](fixtures/ATTRIBUTION.md)).
 - **License:** MIT License ([LICENSE](LICENSE)).

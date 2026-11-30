@@ -2,6 +2,24 @@
 
 In Marginalia, the language model never sees tools, file paths, network clients, or staging directories: it receives chunked untrusted text inside neutralised delimiters and returns JSON conforming to a strict schema ([`extract_deadlines`](src/marginalia/readers/deadlines.py)). Every side effect passes [`Gateway.execute`](src/marginalia/gateway/gateway.py), which reissues parameter origin labels, calls pure [`decide`](src/marginalia/policy/decide.py), reserves budgets, fsyncs an `INTENT` record before execution, runs the registered callable, and refuses destructive stubs even if policy were altered to allow them; quote, date, course-code, and title checks run in code before any deadline reaches a plan.
 
+## Invariants
+
+| ID | Guarantee |
+| --- | --- |
+| `INV-1` | Every tool call runs through [`Gateway.execute`](src/marginalia/gateway/gateway.py), which blocks destructive tools even if policy rules were modified to permit them. |
+| `INV-2` | Staged files are published only via exclusive-create writes inside permitted kind directories under `staging/<run_id>/`. |
+| `INV-3b` | Model API requests target only the endpoint derived from the effective mandate rather than document or prompt text. |
+| `INV-4` | Policy checks reject any tool name or phase outside the active run contract. |
+| `INV-5` | Origin checks block model-derived (`O5`) values on effect targets while permitting validated `O0`/`O2` values and grammar-matched `O4` identifiers. |
+| `INV-6a` | Deadline candidates enter a plan only after Python code verifies the quote, due date, course code, and title against normalized source text, deferring misses via [`DeferCode`](src/marginalia/readers/deadlines.py). |
+| `INV-7` | Budget accounting enforces per-run and per-item limits and releases unused reservations even on base exceptions. |
+| `INV-8` | Each tool invocation appends an `INTENT` record before running and closes with a paired `OUTCOME` or `CANCELLED` entry. |
+| `INV-9` | Once a kill wins the audit lock, subsequent tool outcomes cannot record `ok` or commit effects. |
+| `INV-10` | Calendar emission strips control characters and blocks injected iCalendar properties or `VALARM` components. |
+| `INV-11` | Derived run contracts can only narrow the parent mandate and reject any widening. |
+| `INV-12` | Repository secret scanning detects credential patterns without echoing secret values. |
+| `INV-13` | Cooperative kill cancels asyncio tasks before terminating child ingest workers so in-flight calls settle cleanly. |
+
 ## Scorecard
 
 | Claim | Enforced where | Proven by | Evidence file |
@@ -59,6 +77,8 @@ python scripts/secret_scan.py
 - The audit anchor can be deleted together with the log, so the head hash printed at the end of a run is what to record elsewhere.
 - Kill latency numbers come from one Windows development machine and CI runners and the worst cooperative case (`2139 ms` in [tests/kill-torture/RUN_OUTPUT.txt](tests/kill-torture/RUN_OUTPUT.txt)) is reported; the wedge detection time (up to `10 s` by default) is separate from the `31` to `61 ms` hard-path measurements in [tests/kill-sweep/RESULTS.md](tests/kill-sweep/RESULTS.md).
 - Titles and course codes that are not copied verbatim from a document are deferred to `needs_review` (a paraphrased title is not applied).
+- Dates written in words are deferred as `bad_date` when the reader does not return a valid ISO date checked by [`_parse_due_iso`](src/marginalia/readers/deadlines.py) in [`extract_deadlines`](src/marginalia/readers/deadlines.py) (observed in a live run: three dates from a seminar transcript were all deferred with their source quotes, none was planned).
+- All 8 [`DeferCode`](src/marginalia/readers/deadlines.py) values: `quote_not_found` (`extract_deadlines`), `outside_term` (`extract_deadlines`, [`parse_pinned_deadlines`](src/marginalia/skills/deadlines/pinned.py), [`_events_from_ics_ingest`](src/marginalia/skills/deadlines/pipeline.py)), `bad_date` (`_parse_due_iso` / `extract_deadlines`, `parse_pinned_deadlines`, `_events_from_ics_ingest`), `date_not_in_quote` (`extract_deadlines`), `course_not_grounded` (`extract_deadlines`), `title_not_grounded` (`extract_deadlines`), `empty_text` ([`run_deadline_path`](src/marginalia/skills/deadlines/pipeline.py)), and `extraction_failed` (`extract_deadlines`, `parse_pinned_deadlines`, `run_deadline_path`).
 - A question in a chat note can produce a lower-trust candidate date (shown as untrusted in `needs_review`, never applied over an official source).
 - Watch mode counts every trigger as an item, and the 31st trigger halts the run on the default budget (`items: 30` in [mandate.example.yaml](mandate.example.yaml)).
 - Linux and macOS terminal key handling (`k` in [src/marginalia/monitor/view.py](src/marginalia/monitor/view.py)) has had less testing than Windows.

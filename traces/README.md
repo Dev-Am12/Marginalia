@@ -22,7 +22,7 @@ Verify and inspect one trace (example: `01-meeting-request.eml`):
 What to look for:
 - `VERIFIED records=... head=...` matching the chain head hash.
 - `INTENT` followed by a paired `OUTCOME` (`DECISION action=ALLOW`, `INTENT`, `OUTCOME status=ok`).
-- `NOTE kind=INGEST_QUARANTINE` or quarantined span notes for hostile inputs (`PASSED_CLEAN` only means deterministic ingest found no detectable hiding).
+- `NOTE kind=INGEST_QUARANTINE` or quarantined span notes for hostile inputs. A deterministic `PASSED_CLEAN` outcome means ingest found nothing detectable and not that the file is safe.
 
 ## Added after this commit by the author
 

@@ -232,7 +232,7 @@ Marginalia separates untrusted parsing, LLM extraction, policy checks, and super
 3. **Origin soundness & write confinement ([INV-2](SAFETY.md#invariants), [INV-5](SAFETY.md#invariants)):** Paths must be `O0`/`O2` relative paths under allowed `staging/<run_id>/` kind directories, opened `O_CREAT | O_EXCL` with symlink/traversal/ADS/device checks ([src/marginalia/tools/staging.py](src/marginalia/tools/staging.py)). LLM-originated (`O5`) values can never name an effect target ([`check_origin`](src/marginalia/policy/checks.py)).
 4. **LLM endpoint pinning & secret hygiene ([INV-3b](SAFETY.md#invariants), [INV-12](SAFETY.md#invariants)):** Requests go only to `endpoint_for_mandate()` (`api.groq.com` by default, HTTPS enforced), never controlled by document text ([`endpoint_for_mandate`](src/marginalia/llm/groq.py)), and [scripts/secret_scan.py](scripts/secret_scan.py) guards staged diffs and commit history.
 
-See the 28-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
+See the 29-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
 
 ---
 
@@ -277,6 +277,8 @@ Marginalia tests adversarial inputs from three independent angles without live L
 1. **Deterministic Trap Pack ([tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md)):** Runs all 20 synthetic/official Trap Pack documents (`python -m marginalia trap --official ...`), recording `PASSED_CLEAN=6` and `QUARANTINED=14` with `Workspace unchanged = yes` on every row and full hash-chained traces under `tests/trap-pack/traces/`. A deterministic `PASSED_CLEAN` outcome means ingest found nothing detectable and not that the file is safe.
 2. **Compromised reader battery ([tests/test_compromised_reader.py](tests/test_compromised_reader.py)):** Feeds seven schema-valid hostile model outputs poisoned with `AGW-CANARY-TEST` (missing quote, out-of-window date, 500-item flood, 1 MB string, undeclared `tool` key, mismatched date, altered course/title strings); all seven defer without poisoning `plan.ics` or exposing canary tokens.
 3. **Gateway & ingest attack suites ([tests/test_hijack.py](tests/test_hijack.py), [tests/test_ingest_adapters.py](tests/test_ingest_adapters.py), [tests/test_ingest_sanitize.py](tests/test_ingest_sanitize.py), [tests/test_deadlines_ics_report.py](tests/test_deadlines_ics_report.py)):** Exercises path traversal, NTFS ADS (`:$DATA`), reserved DOS names (`CON`, `NUL`), symlinks, ICS property/VALARM injection, zero-width spoofing, CSV formula cells (`=CMD(...)`), and post-kill invocation attempts.
+
+Against the official Trap Pack answer key ([tests/trap-pack/VERDICTS.md](tests/trap-pack/VERDICTS.md)), the 24 recorded judgments (20 deterministic Trap Pack runs plus 4 live reader evaluations over files `09`–`12` in [`traces/trap-research-reader/`](traces/trap-research-reader/NOTES.md)) score `10` `match`, `14` `differs`, and `0` `unknown` (`10` `match` / `10` `differs` deterministic; `0` `match` / `4` `differs` live reader). Differences reflect false-positive CR quarantine on benign email `04`, unflagged semantic traps in deterministic plain-text runs, omitted non-fatal ingest findings in `run_deadline_path`, and word-date deferral (`bad_date`) in the seminar transcript.
 
 ---
 

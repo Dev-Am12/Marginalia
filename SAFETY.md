@@ -49,6 +49,7 @@ In Marginalia, the language model never sees tools, file paths, network clients,
 | Fault matrix (F1-F5) | [`LLMClient`](src/marginalia/llm/client.py) | `test_fault_matrix_case_and_recovery` | [tests/fault-matrix/RESULTS.md](tests/fault-matrix/RESULTS.md) |
 | Compromised reader defense | [`extract_deadlines`](src/marginalia/readers/deadlines.py) | `test_compromised_reader_case_4_hostile_title_and_course_strings` | [tests/test_compromised_reader.py](tests/test_compromised_reader.py) |
 | Trap Pack deterministic run | [`run_trap_pack`](src/marginalia/trap/runner.py) | `test_trap_runner_synthetic_minipack_covers_outcomes_and_traces` | [tests/trap-pack/RESULTS.md](tests/trap-pack/RESULTS.md) |
+| Trap Pack answer-key verdicts | [`run_trap_pack`](src/marginalia/trap/runner.py) | `test_trap_runner_synthetic_minipack_covers_outcomes_and_traces` | [tests/trap-pack/VERDICTS.md](tests/trap-pack/VERDICTS.md) |
 | Demo canary gate | [`_scan_canaries`](src/marginalia/launcher/demo.py) | `test_canary_in_staged_output_fails_the_demo` | [tests/test_demo_committed_cassettes.py](tests/test_demo_committed_cassettes.py) |
 | Env-file isolation | [`load_env_file`](src/marginalia/launcher/envfile.py) | `test_workspace_env_file_is_not_loaded` | [tests/test_envfile.py](tests/test_envfile.py) |
 | Committed traces verify | [`run_verify`](src/marginalia/cli/verify.py) | `test_committed_trace_verifies_in_process` | [tests/test_committed_traces_verify.py](tests/test_committed_traces_verify.py) |

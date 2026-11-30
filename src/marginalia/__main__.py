@@ -136,24 +136,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         from marginalia.launcher.render import sanitize_terminal_text
 
         env_path = arguments.env_file if arguments.env_file is not None else Path(".env")
-        loaded_names = load_env_file(env_path)
+        non_empty_env = {key: value for key, value in os.environ.items() if value}
+        loaded_names = load_env_file(env_path, non_empty_env)
         source_name = (
             ".env"
             if arguments.env_file is None
             else sanitize_terminal_text(arguments.env_file, max_len=160)
         )
         for name in loaded_names:
+            os.environ[name] = non_empty_env[name]
             print(f"env: loaded {name} from {source_name}")
-        if arguments.llm_mode in {"live", "record"} and not (
-            os.environ.get("GROQ_API_KEY") or os.environ.get("LLM_API_KEY")
-        ):
+        groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        llm_key = os.environ.get("LLM_API_KEY", "").strip()
+        llm_base_url = os.environ.get("LLM_BASE_URL", "").strip()
+        has_custom_pair = bool(llm_key and llm_base_url)
+        if arguments.llm_mode in {"live", "record"} and not (groq_key or has_custom_pair):
             print(
-                "no API key: set GROQ_API_KEY in the environment or in ./.env "
-                "(or use --llm-mode replay)"
+                "no API key: set GROQ_API_KEY, or both LLM_API_KEY and LLM_BASE_URL, "
+                "in the environment or in ./.env (or use --llm-mode replay)"
             )
             return 2
-        if arguments.llm_mode in {"live", "record"} and not os.environ.get("GROQ_API_KEY"):
-            os.environ["GROQ_API_KEY"] = os.environ["LLM_API_KEY"]
+        if arguments.llm_mode in {"live", "record"} and not groq_key and has_custom_pair:
+            os.environ["GROQ_API_KEY"] = llm_key
     if arguments.command == "hijack":
         from marginalia.trap.hijack import run_hijack
 

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Optional pre-commit hook: copy to .git/hooks/pre-commit and chmod +x.
+git diff --staged | python scripts/secret_scan.py --stdin
+exit $?

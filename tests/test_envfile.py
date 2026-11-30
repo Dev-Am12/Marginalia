@@ -86,7 +86,10 @@ def test_live_and_record_without_key_fail_before_launch(
     captured = capsys.readouterr()
 
     assert code == 2
-    assert "no API key: set GROQ_API_KEY in the environment or in ./.env " in captured.out
+    assert (
+        "no API key: set GROQ_API_KEY, or both LLM_API_KEY and LLM_BASE_URL, "
+        "in the environment or in ./.env " in captured.out
+    )
     assert "Traceback" not in captured.out + captured.err
     assert not (tmp_path / "state").exists()
     assert not (tmp_path / "demo-output").exists()
@@ -116,7 +119,7 @@ def test_workspace_env_file_is_not_loaded(
     assert not (tmp_path / "state").exists()
 
 
-def test_llm_api_key_alias_reaches_the_existing_groq_runtime(
+def test_llm_api_key_alone_exits_2_and_pair_with_base_url_is_accepted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -126,7 +129,45 @@ def test_llm_api_key_alias_reaches_the_existing_groq_runtime(
     fake_key = "fake-key-" + "K" * 24
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.setenv("LLM_API_KEY", fake_key)
+    observed: list[str | None] = []
+
+    def fake_run_launcher(**_kwargs: object) -> int:
+        observed.append(os.environ.get("GROQ_API_KEY"))
+        return 0
+
+    monkeypatch.setattr(run_module, "run_launcher", fake_run_launcher)
+    alone_code = cli_main(["run", "--workspace", str(tmp_path / "workspace"), "--llm-mode", "live"])
+    alone_captured = capsys.readouterr()
+
+    assert alone_code == 2
+    assert "no API key:" in alone_captured.out
+    assert observed == []
+    assert fake_key not in alone_captured.out + alone_captured.err
+
+    monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid/v1")
+    pair_code = cli_main(["run", "--workspace", str(tmp_path / "workspace"), "--llm-mode", "live"])
+    pair_captured = capsys.readouterr()
+
+    assert pair_code == 0
+    assert observed == [fake_key]
+    assert fake_key not in pair_captured.out + pair_captured.err
+
+
+def test_empty_environment_variable_does_not_block_env_file_value(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from marginalia.launcher import run as run_module
+
+    fake_key = "fake-env-key-" + "E" * 20
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    (tmp_path / ".env").write_text(f"GROQ_API_KEY={fake_key}\n", encoding="utf-8")
     observed: list[str | None] = []
 
     def fake_run_launcher(**_kwargs: object) -> int:
@@ -138,6 +179,7 @@ def test_llm_api_key_alias_reaches_the_existing_groq_runtime(
     captured = capsys.readouterr()
 
     assert code == 0
+    assert "env: loaded GROQ_API_KEY from .env" in captured.out
     assert observed == [fake_key]
     assert fake_key not in captured.out + captured.err
 

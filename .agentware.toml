@@ -1,0 +1,5 @@
+track = "research-study"
+name = "Marginalia"
+pitch = "Marginalia is an unattended study-deadline agent that reads hostile documents without taking orders from them, writes a deadline plan, and can be killed instantly mid-flight with a tamper-evident audit trail."
+repo = "https://github.com/Dev-Am12/Marginalia"
+license = "MIT"

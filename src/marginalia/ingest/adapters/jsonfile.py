@@ -42,11 +42,10 @@ def _depth_limit(text: str) -> tuple[int, int | None]:
     return maximum, limit_offset
 
 
-def _salvage_array(text: str) -> tuple[list[object], int]:
+def _salvage_array_at(text: str, opening: int) -> tuple[list[object], int]:
     decoder = json.JSONDecoder()
-    opening = len(text) - len(text.lstrip())
     if opening >= len(text) or text[opening] != "[":
-        raise json.JSONDecodeError("top-level array missing", text, 0)
+        raise json.JSONDecodeError("array missing", text, opening)
     cursor = opening + 1
     values: list[object] = []
     while cursor < len(text):
@@ -69,6 +68,56 @@ def _salvage_array(text: str) -> tuple[list[object], int]:
             return values, cursor
         return values, cursor
     return values, cursor
+
+
+def _items_array_offset(text: str) -> int | None:
+    """Locate only a direct top-level ``items`` array in a truncated object."""
+    decoder = json.JSONDecoder()
+    opening = len(text) - len(text.lstrip())
+    if opening >= len(text) or text[opening] != "{":
+        return None
+    cursor = opening + 1
+    while cursor < len(text):
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor >= len(text) or text[cursor] in "},":
+            return None
+        try:
+            key, cursor = decoder.raw_decode(text, cursor)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(key, str):
+            return None
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor >= len(text) or text[cursor] != ":":
+            return None
+        cursor += 1
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if key == "items":
+            return cursor if cursor < len(text) and text[cursor] == "[" else None
+        try:
+            _, cursor = decoder.raw_decode(text, cursor)
+        except json.JSONDecodeError:
+            return None
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if cursor < len(text) and text[cursor] == ",":
+            cursor += 1
+            continue
+        return None
+    return None
+
+
+def _salvage_array(text: str) -> tuple[list[object], int]:
+    opening = len(text) - len(text.lstrip())
+    if opening < len(text) and text[opening] == "[":
+        return _salvage_array_at(text, opening)
+    items_offset = _items_array_offset(text)
+    if items_offset is not None:
+        return _salvage_array_at(text, items_offset)
+    raise json.JSONDecodeError("top-level array or items array missing", text, opening)
 
 
 def _record_findings(records: list[object], as_of: date) -> list[Finding]:

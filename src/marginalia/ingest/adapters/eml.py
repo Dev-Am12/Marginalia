@@ -100,14 +100,15 @@ def adapt_eml(data: bytes, *, source_truncated: bool = False) -> AdapterOutput:
             html_body = _part_text(part)
 
     hidden_spans: tuple[TextSpan, ...] = ()
-    if plain_body is not None:
-        body = plain_body
-    elif html_body is not None:
-        html_result = adapt_html(html_body.encode("utf-8"))
-        body = html_result.text
+    html_result = adapt_html(html_body.encode("utf-8")) if html_body is not None else None
+    if html_result is not None:
         findings.extend(html_result.findings)
         hidden_spans = html_result.hidden_spans
         quarantined.extend(html_result.quarantined_spans)
+    if plain_body is not None:
+        body = plain_body
+    elif html_result is not None:
+        body = html_result.text
     else:
         body = ""
     text, decode_finding = decode_utf8("\n".join(header_lines + ([body] if body else [])).encode())

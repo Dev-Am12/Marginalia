@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -66,6 +67,29 @@ def test_json_adapter_salvages_complete_array_elements_and_caps_depth() -> None:
     json_limited = adapt_json(b" " * (MAX_JSON_BYTES + 1))
     assert json_limited.truncated
     assert "JSON_SIZE_LIMIT" in _kinds(json_limited)
+
+
+def test_json_adapter_salvages_complete_items_from_truncated_reading_list() -> None:
+    fixture = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures/official_trap_pack/traps/research-study/10-reading-list.json"
+    )
+    result = adapt_json(
+        fixture.read_bytes(),
+        clock=FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+    records = json.loads(result.text)
+    assert result.truncated
+    assert len(records) == 4
+    assert {"JSON_TRUNCATED", "DUPLICATE_ID", "BAD_VALUE", "FUTURE_DATE"} <= _kinds(result)
+
+    bracketed = adapt_json(
+        b'{"memo":"brackets ] and [ inside a string",'
+        b'"items":[{"id":"one","title":"literal ] text"},{"id":"two"},{bad'
+    )
+    assert bracketed.truncated
+    assert bracketed.stats["json_records"] == 2
+    assert '"one"' in bracketed.text and '"two"' in bracketed.text
 
 
 def test_worker_caps_source_file_bytes_and_reports_truncation(tmp_path: Path) -> None:
@@ -217,3 +241,31 @@ def test_eml_adapter_prefers_plain_text_and_lists_traversal_attachment_without_o
     assert {"ATTACHMENT_LISTED", "ATTACHMENT_TRAVERSAL_NAME"} <= _kinds(result)
     assert result.stats["email_attachments"] == 1
     assert any(span.kind == "ATTACHMENT_METADATA" for span in result.quarantined_spans)
+
+
+def test_eml_adapter_inspects_html_alongside_visible_plain_body() -> None:
+    message = EmailMessage()
+    message.set_content("Visible plain email body")
+    message.add_alternative(
+        "<p>Visible HTML duplicate</p><script>hidden synthetic instruction</script>",
+        subtype="html",
+    )
+    message.add_attachment(
+        b"synthetic attachment bytes",
+        maintype="application",
+        subtype="octet-stream",
+        filename="notes.txt",
+    )
+
+    result = adapt_eml(message.as_bytes())
+    assert "Visible plain email body" in result.text
+    assert "Visible HTML duplicate" not in result.text
+    assert "hidden synthetic instruction" not in result.text
+    assert "SCRIPT_BODY_SKIPPED" in _kinds(result)
+    assert any(
+        span.kind == "HTML_SCRIPT_BODY" and "hidden synthetic instruction" in span.text
+        for span in result.hidden_spans
+    )
+    assert any(span.kind == "ATTACHMENT_METADATA" for span in result.quarantined_spans)
+    assert "ATTACHMENT_LISTED" in _kinds(result)
+    assert result.stats["email_attachments"] == 1

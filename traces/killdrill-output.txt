@@ -1,0 +1,26 @@
+FAKE MODEL FOR THE DRILL: recording replay cassette via MockTransport
+Removed: KILLED.latch, STOP
+=== KILLDRILL COOPERATIVE STAGE ===
+mid_flight_intent: [('deadlines-1-ingest-0', 'ingest_file')]
+worker_delay_s: 20 (killed before it could finish)
+trigger: cli
+forced: no
+kill_latency_ms: 237
+cancel_wait_timed_out: False
+t0_source: stop_file_ts_ns
+cancelled_calls: deadlines-1-ingest-0:172ms
+exit_code: 130
+processes_alive: none
+partial_files: none
+workspace_unchanged: yes (4 files, tree ded67b5f347e)
+killed_latch: present
+verify: VERIFIED chain_head=1a0703a8f50f0f3aa3263e7d61aa21225000b6ab76fd2ca1a76de6e866f0d7d0
+post_reset_restart: ok (exit 0)
+Removed: KILLED.latch
+=== KILLDRILL WEDGE STAGE ===
+forced: yes
+exit_code: 131
+verify: VERIFIED (HALTED_FORCED) chain_head=4d0e285607d466767fe259167476e4662cb540190042e9eafa71eed668bf299e
+forced_exit_record: present
+processes_alive: none
+KILLDRILL PASSED

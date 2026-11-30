@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from marginalia.readers.deadlines import DeadlineDefer
 
 from .planner import StudyPlan
-from .reconcile import DeadlineConflict
+from .reconcile import DeadlineConflict, due_date_of
 
 _CONTROL_OR_ANSI = re.compile(r"(?:\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f-\x9f\u2028\u2029]+)")
 _WHITESPACE = re.compile(r"\s+")
@@ -111,7 +111,12 @@ def _format_conflict(conflict: DeadlineConflict) -> list[str]:
         "",
     ]
     for idx, entry in enumerate(conflict.evidence, start=1):
-        role = "APPLIED" if entry.applied else "CONFLICTING_ALTERNATIVE"
+        if entry.applied:
+            role = "APPLIED"
+        elif entry.due_date == due_date_of(conflict.winning_due):
+            role = "CONFIRMS_APPLIED"
+        else:
+            role = "CONFLICTING_ALTERNATIVE"
         lines.append(
             f"{idx}. {role}: {entry.due_date.isoformat()} "
             f"(tier {entry.trust_tier.value}, blob `{entry.source_doc}`)"

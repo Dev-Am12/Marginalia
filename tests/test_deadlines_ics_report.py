@@ -165,6 +165,51 @@ def test_report_isolates_quotes_and_neutralizes_fence_breakouts() -> None:
     assert "`quote_not_found`" in review
 
 
+def test_same_date_non_applied_evidence_confirms_the_applied_date() -> None:
+    mandate = _mandate()
+    clock = FixedClock(datetime(2026, 10, 1, 9, 0, tzinfo=UTC))
+    plan = build_study_plan(
+        reconcile_deadlines(
+            [
+                DeadlineEvent(
+                    course="CS303",
+                    title="Final Project",
+                    kind=DeadlineKind.REPORT,
+                    due_iso=date(2026, 12, 10),
+                    source_doc=BLOB_1,
+                    source_quote="Official final project due 2026-12-10.",
+                    trust_tier=TrustTier.T1,
+                ),
+                DeadlineEvent(
+                    course="CS303",
+                    title="Final Project",
+                    kind=DeadlineKind.REPORT,
+                    due_iso=date(2026, 12, 10),
+                    source_doc=BLOB_2,
+                    source_quote="Department calendar confirms 2026-12-10.",
+                    trust_tier=TrustTier.T2,
+                ),
+                DeadlineEvent(
+                    course="CS303",
+                    title="Final Project",
+                    kind=DeadlineKind.REPORT,
+                    due_iso=date(2026, 12, 12),
+                    source_doc=BLOB_3,
+                    source_quote="Old notes list 2026-12-12.",
+                    trust_tier=TrustTier.T3,
+                ),
+            ]
+        ),
+        mandate=mandate,
+        clock=clock,
+    )
+
+    report = render_deadlines_report(plan)
+
+    assert "CONFIRMS_APPLIED: 2026-12-10" in report
+    assert "CONFLICTING_ALTERNATIVE: 2026-12-12" in report
+
+
 def test_golden_scenarios_match_committed_outputs() -> None:
     mandate = _mandate()
 

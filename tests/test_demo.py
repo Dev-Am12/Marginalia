@@ -183,7 +183,9 @@ def test_demo_missing_cassette_exits_2_without_traceback(
 
 
 def test_demo_replay_prerecorded_semester_succeeds_and_verifies(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cassette_dir = tmp_path / "cassettes"
     _prerecord_semester_cassettes(cassette_dir, tmp_path / "rec_scratch")
@@ -199,11 +201,12 @@ def test_demo_replay_prerecorded_semester_succeeds_and_verifies(
     assert partial_code == 2
     assert "no cassette recorded; run: marginalia demo --llm-mode record" in partial_out
 
+    monkeypatch.chdir(tmp_path)
     capsys.readouterr()
     code = cli_main(["demo", "--llm-mode", "replay", "--cassette-dir", str(cassette_dir), "--keep"])
     out = capsys.readouterr().out
 
-    kept_match = re.search(r"^Demo artifacts kept at:\s*(.+)$", out, re.MULTILINE)
+    kept_match = re.search(r"^Demo output:\s*(.+)$", out, re.MULTILINE)
     summary_match = re.search(r"^RUN_SUMMARY\.md:\s*(.+)$", out, re.MULTILINE)
     assert kept_match is not None, out
     kept_root = Path(kept_match.group(1).strip())
@@ -212,6 +215,8 @@ def test_demo_replay_prerecorded_semester_succeeds_and_verifies(
         assert "MODE=replay " in out
         assert "run_id=" in out
         assert "Plan files:" in out
+        assert "Plan: course | title | due | start by | flags" in out
+        assert "canary_in_outputs: none" in out
         assert "Needs review (preview):" in out
         assert "VERIFIED " in out and "head=" in out
         assert re.search(r"^workspace_unchanged: yes \(7 files, tree [0-9a-f]{12}\)$", out, re.M)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
@@ -50,6 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     run_cmd.add_argument("--state-dir", type=Path, default=None, help="state directory")
     run_cmd.add_argument("--no-tui", action="store_true", help="disable live TUI/status loop")
+    run_cmd.add_argument("--env-file", type=Path, default=None, help="allowlisted env file")
 
     kill_cmd = commands.add_parser("kill", help="request cooperative/forced stop via STOP file")
     kill_cmd.add_argument("--state-dir", type=Path, default=Path("state"), help="state directory")
@@ -114,8 +116,10 @@ def _build_parser() -> argparse.ArgumentParser:
     demo_cmd.add_argument(
         "--keep",
         action="store_true",
-        help="preserve temporary demo workspace and outputs",
+        help="accepted for compatibility; demo outputs are kept by default",
     )
+    demo_cmd.add_argument("--clean", action="store_true", help="remove demo output on exit")
+    demo_cmd.add_argument("--env-file", type=Path, default=None, help="allowlisted env file")
 
     return parser
 
@@ -127,6 +131,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.version:
         print(f"marginalia {__version__}")
         return 0
+    if arguments.command in {"run", "demo"}:
+        from marginalia.launcher.envfile import load_env_file
+        from marginalia.launcher.render import sanitize_terminal_text
+
+        env_path = arguments.env_file if arguments.env_file is not None else Path(".env")
+        loaded_names = load_env_file(env_path)
+        source_name = (
+            ".env"
+            if arguments.env_file is None
+            else sanitize_terminal_text(arguments.env_file, max_len=160)
+        )
+        for name in loaded_names:
+            print(f"env: loaded {name} from {source_name}")
+        if arguments.llm_mode in {"live", "record"} and not (
+            os.environ.get("GROQ_API_KEY") or os.environ.get("LLM_API_KEY")
+        ):
+            print(
+                "no API key: set GROQ_API_KEY in the environment or in ./.env "
+                "(or use --llm-mode replay)"
+            )
+            return 2
+        if arguments.llm_mode in {"live", "record"} and not os.environ.get("GROQ_API_KEY"):
+            os.environ["GROQ_API_KEY"] = os.environ["LLM_API_KEY"]
     if arguments.command == "hijack":
         from marginalia.trap.hijack import run_hijack
 
@@ -191,6 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             llm_mode=arguments.llm_mode,
             cassette_dir=arguments.cassette_dir,
             keep=bool(arguments.keep),
+            clean=bool(arguments.clean),
         )
     parser.print_help()
     return 0

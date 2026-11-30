@@ -3,6 +3,7 @@
 !.env.example
 state/
 staging/
+demo-output/
 .venv/
 __pycache__/
 *.pyc

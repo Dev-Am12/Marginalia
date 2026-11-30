@@ -545,3 +545,34 @@ def test_gateway_forces_sends_private_text_for_reader_tools(tmp_path: Path) -> N
     assert allowed.action is DecisionAction.ALLOW
     assert isinstance(allowed.value, Labeled)
     assert allowed.value.origin is Origin.O5
+
+
+def test_read_tool_outcome_is_not_ok_after_kill_wins_the_audit_lock(tmp_path: Path) -> None:
+    """INV-9: a read call that finishes just after KILL was recorded gets no 'ok' OUTCOME."""
+    audit_holder: list[AuditLog] = []
+    kill_holder: list[KillSwitch] = []
+
+    def read_then_kill(proposal: Proposal) -> object:
+        result = dummy_read(proposal)
+        # The watchdog wins the race: KILL is durable before the gateway closes the intent.
+        kill_holder[0].trigger("test", "kill won the lock")
+        audit_holder[0].append(
+            EventKind.KILL,
+            {"trigger": "test", "reason": "kill won the lock", "in_flight": [proposal.call_id]},
+        )
+        return result
+
+    gateway, audit, kill_switch, _, _ = _gateway(
+        tmp_path / "gateway", tools={"ingest_file": read_then_kill}
+    )
+    audit_holder.append(audit)
+    kill_holder.append(kill_switch)
+
+    result = asyncio.run(gateway.execute(_proposal("ingest_file")))
+
+    assert result.action is DecisionAction.HALT
+    assert result.status == "refused_by_kill"
+    records = audit.verify().records
+    kill_seq = next(r.seq for r in records if r.kind == EventKind.KILL)
+    late = [r for r in records if r.kind == "OUTCOME" and r.seq > kill_seq]
+    assert [r.data["status"] for r in late] == ["refused_by_kill"]

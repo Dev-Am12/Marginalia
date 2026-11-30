@@ -137,6 +137,23 @@ class Gateway:
         except (AuditAppendError, AuditStateError):
             return False
 
+    def _outcome_ok(self, call_id: str) -> None:
+        """Close a non-staged call as ok unless a kill was requested (INV-9)."""
+        with self.audit.audit_commit_lock:
+            if self.kill_switch.is_killed():
+                raise _GatewayKillRefused
+            self.audit.append(
+                EventKind.OUTCOME,
+                {"call_id": call_id, "status": "ok", "data": {}},
+            )
+
+    async def _record_outcome_ok(self, call_id: str) -> bool:
+        try:
+            await asyncio.to_thread(self._outcome_ok, call_id)
+            return True
+        except (AuditAppendError, AuditStateError):
+            return False
+
     def _state(self, item_id: str) -> PolicyState:
         return self.budget.snapshot(
             item_id,
@@ -284,7 +301,7 @@ class Gateway:
                     proposal,
                     payload,
                 )
-            if not outcome_written and not await self._record_outcome(call_id, "ok"):
+            if not outcome_written and not await self._record_outcome_ok(call_id):
                 return ToolResult(DecisionAction.HALT, "audit_failed", ("M9",))
             lease.commit()
             if spec.tool_class is ToolClass.READER:

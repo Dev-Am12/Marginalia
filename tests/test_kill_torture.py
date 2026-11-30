@@ -229,11 +229,16 @@ def _assert_trial_invariants(
         kill_record = kill_records[0]
         halted_record = halted_records[0]
 
-        # INV-13: every in-flight call has CANCELLED or INTERRUPTED, none left plain.
+        # INV-13: every in-flight call has CANCELLED, INTERRUPTED, or refused_by_kill OUTCOME.
         cancelled_ids = {str(r.data["call_id"]) for r in records if r.kind == "CANCELLED"}
         interrupted_raw = halted_record.data.get("interrupted")
         interrupted_ids = set(interrupted_raw) if isinstance(interrupted_raw, list) else set()
-        accounted = cancelled_ids | interrupted_ids
+        refused_ids = {
+            str(r.data["call_id"])
+            for r in records
+            if r.kind == "OUTCOME" and r.data.get("status") == "refused_by_kill"
+        }
+        accounted = cancelled_ids | interrupted_ids | refused_ids
         in_flight_raw = kill_record.data.get("in_flight")
         in_flight = set(in_flight_raw) if isinstance(in_flight_raw, list) else set()
         assert in_flight <= accounted, (

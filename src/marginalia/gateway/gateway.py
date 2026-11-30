@@ -38,11 +38,11 @@ from marginalia.policy.types import (
 )
 from marginalia.readers.deadlines import DeadlineExtractionResult, extract_deadlines
 from marginalia.skills.deadlines.models import TrustTier
+from marginalia.trap.canary import scan_staged_file
 
 from .budget import BudgetExceeded, BudgetTracker
 
 _BLOB_ID_RE = re.compile(r"^[0-9a-f]{64}$")
-_STAGED_CANARY_RE = re.compile(rb"(?:AGW|MARG)-CANARY-[A-Z0-9]{4,}")
 
 ToolCallable = Callable[..., object]
 
@@ -245,11 +245,15 @@ class Gateway:
         """Decide, audit and execute one proposal; payload is trusted template output."""
         proposal = self._gateway_labels(proposal)
         spec = get_tool(proposal.tool)
+        path_param = proposal.params.get("path")
+        staged_path = (
+            path_param.value if path_param is not None and isinstance(path_param.value, str) else ""
+        )
         if (
             isinstance(payload, bytes)
             and spec is not None
             and spec.tool_class is ToolClass.STAGE_WRITE
-            and _STAGED_CANARY_RE.search(payload)
+            and scan_staged_file(staged_path, payload.decode("utf-8", errors="replace"))
             and not self.kill_switch.is_killed()
         ):
             return await self._canary_tripwire(proposal)

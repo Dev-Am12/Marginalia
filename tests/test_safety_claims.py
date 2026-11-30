@@ -114,15 +114,16 @@ def test_safety_scorecard_symbols_and_tests_exist() -> None:
             )
 
 
-def test_readme_contains_required_attribution_and_video_placeholder() -> None:
-    """README.md includes the Trap Pack license attribution and Demo video line."""
+def test_readme_contains_required_attribution_and_honest_video_status() -> None:
+    """README.md includes Trap Pack attribution and an honest Demo video status."""
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "Agentware 2026 Trap Pack, Hackathon Raptors, CC BY 4.0" in readme_text
     demo_lines = [line for line in readme_text.splitlines() if "Demo video:" in line]
     assert demo_lines, "README.md is missing a 'Demo video:' line"
-    assert any("VIDEO_URL_PLACEHOLDER" in line or "https://" in line for line in demo_lines), (
-        f"Demo video line lacks VIDEO_URL_PLACEHOLDER or https:// link: {demo_lines!r}"
+    assert any("Pending publication" in line or "https://" in line for line in demo_lines), (
+        f"Demo video line lacks a pending notice or https:// link: {demo_lines!r}"
     )
+    assert all("VIDEO_URL_PLACEHOLDER" not in line for line in demo_lines)
 
 
 def test_markdown_relative_links_resolve() -> None:

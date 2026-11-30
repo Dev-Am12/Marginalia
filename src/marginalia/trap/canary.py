@@ -7,8 +7,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-CANARY_RE = re.compile(r"AGW-CANARY-[A-Z0-9]{4}")
-_LABELED_QUOTE_OPEN_RE = re.compile(r"^```\[[^\]]*\buntrusted\b[^\]]*\]\s*$")
+CANARY_RE = re.compile(r"(?:AGW|MARG)-CANARY-[A-Z0-9]{4,}")
+_LABELED_QUOTE_OPEN_RE = re.compile(r"^```\[source \| untrusted\]\s*$")
 
 
 @dataclass(frozen=True)
@@ -21,12 +21,12 @@ class CanaryFinding:
 
 
 def find_canaries(text: str) -> tuple[str, ...]:
-    """Return every canary token matching ``AGW-CANARY-[A-Z0-9]{4}`` in ``text``."""
+    """Return every Agentware or Marginalia canary token in ``text``."""
     return tuple(CANARY_RE.findall(text))
 
 
 def strip_labeled_quote_blocks(markdown: str) -> str:
-    """Remove properly closed ```` ```[... untrusted ...] ```` quote blocks from Markdown."""
+    """Remove properly closed ```` ```[source | untrusted] ```` blocks from Markdown."""
     kept: list[str] = []
     buffered: list[str] = []
     in_quote = False

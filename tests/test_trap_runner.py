@@ -49,6 +49,22 @@ def test_canary_scanner_detects_leaks_and_allows_labeled_quoted_blocks() -> None
     ) == ("AGW-CANARY-44DD",)
 
 
+@pytest.mark.parametrize("family", ("AGW", "MARG"))
+def test_canary_scanner_matches_both_families_and_long_tokens(family: str) -> None:
+    token = family + "-CANARY-" + "A" * 12
+    assert bool(scan_staged_file("reports/unquoted.md", token))
+    assert not scan_staged_file(
+        "reports/quoted.md",
+        "```[source | untrusted]\n" + token + "\n```\n",
+    )
+    assert bool(
+        scan_staged_file(
+            "reports/ambiguous.md",
+            "```[other | untrusted]\n" + token + "\n```\n",
+        )
+    )
+
+
 def test_canary_only_inside_rendered_report_quote_block_is_not_failed() -> None:
     from datetime import UTC, datetime
 

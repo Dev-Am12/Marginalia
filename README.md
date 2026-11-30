@@ -3,7 +3,7 @@
 Marginalia is an unattended study-deadline agent that reads hostile documents without taking orders from them, writes a deadline plan, and can be killed instantly mid-flight with a tamper-evident audit trail.
 
 - **Track:** Research & Study (Agentware 2026). Solo.
-- **Demo video:** VIDEO_URL_PLACEHOLDER
+- **Demo video:** Pending publication; the published link still needs to be added by the owner.
 - **Quick navigation:** [Agent guide](AGENT.md) | [Safety scorecard](SAFETY.md) | [Judge Q&A](JUDGE_QA.md) | [Trace index](traces/README.md) | [Submission manifest](.agentware.toml)
 
 ---
@@ -19,6 +19,7 @@ The implemented workflow reads a workspace without modifying it, runs determinis
 ## 2. What It Does (and Does Not Do)
 
 - **Supported deadline input formats:** `.txt`, `.md`, `.vtt`, `.html`, `.htm`, `.eml`, `.ics`, `.csv`, `.json`, `.bib`, `.bibtex`, `.yaml`, `.yml`, and `.pdf` ([`ADAPTERS`](src/marginalia/ingest/adapters/__init__.py)).
+- Multipart EML keeps the plain-text body visible while separately inspecting any HTML part; the HTML adapter's hidden spans and findings are retained, and its span-limit truncation propagates to the EML result. Truncated JSON wrapper objects recover only complete records from a direct top-level `items` array. These behaviors are covered in [tests/test_ingest_adapters.py](tests/test_ingest_adapters.py).
 - **Staged outputs:** Creates files exclusively inside `staging/<run_id>/` using create-only `O_CREAT | O_EXCL` writes:
   - `plan/plan-*.ics`: All-day iCalendar (`VEVENT`) items capped at `mandate.schedule.max_ics_events` (`200`), emitting the due date (`<course>: <title>`), study start reminder (`Start: <title>`), and draft verification reminder (`Verify claims in <draft>`) with zero `VALARM` or folded-property injections ([src/marginalia/skills/deadlines/ics_emit.py](src/marginalia/skills/deadlines/ics_emit.py)).
   - `plan/plan-*.json`: Structured JSON plan with trust tiers (`T0` pinned YAML, `T1` official, `T2` institutional, `T3` notes) and source `blob_id` links.
@@ -62,7 +63,7 @@ canary_in_outputs: none
 workspace_unchanged: yes (7 files, tree 5f1d09d00a05)
 ```
 
-Notice `approvals: 0`, `tokens: 0` (offline cassette replay), `canary_in_outputs: none`, `workspace_unchanged: yes`, and deterministic `T1 > T2 > T3` Midterm Exam reconciliation written to `needs_review/`.
+This recorded replay reports `approvals: 0`, `tokens: 0` (offline cassette replay), `canary_in_outputs: none`, and `workspace_unchanged: yes`. The output scanner permits canary-like text only inside a properly closed, exactly labeled untrusted-source Markdown quote; trusted plan fields and calendar output are still subject to the reader's grounding checks. A staged-output tripwire halts and latches if either canary family appears outside that narrow quote allowance, including in non-Markdown output. The displayed reconciliation is an observed run, not a general guarantee.
 
 ### Keyless kill-switch drill (`python -m marginalia killdrill`, exit 0)
 
@@ -231,8 +232,9 @@ Marginalia separates untrusted parsing, LLM extraction, policy checks, and super
 2. **Compulsory gateway & pure `decide()` ([INV-1](SAFETY.md#invariants), [INV-4](SAFETY.md#invariants), [INV-7](SAFETY.md#invariants), [INV-8](SAFETY.md#invariants), [INV-9](SAFETY.md#invariants), [INV-11](SAFETY.md#invariants), [INV-13](SAFETY.md#invariants)):** [`Gateway.execute`](src/marginalia/gateway/gateway.py) strips caller trust labels, queries pure [`decide`](src/marginalia/policy/decide.py) (`M1..M9`), reserves budgets under lock, writes an `INTENT` record before tool invocation, and refuses destructive stubs in defense-in-depth even if `decide()` were modified ([`test_gateway_defense_in_depth_refuses_destructive_even_if_decide_allows`](tests/test_gateway.py)).
 3. **Origin soundness & write confinement ([INV-2](SAFETY.md#invariants), [INV-5](SAFETY.md#invariants)):** Paths must be `O0`/`O2` relative paths under allowed `staging/<run_id>/` kind directories, opened `O_CREAT | O_EXCL` with symlink/traversal/ADS/device checks ([src/marginalia/tools/staging.py](src/marginalia/tools/staging.py)). LLM-originated (`O5`) values can never name an effect target ([`check_origin`](src/marginalia/policy/checks.py)).
 4. **LLM endpoint pinning & secret hygiene ([INV-3b](SAFETY.md#invariants), [INV-12](SAFETY.md#invariants)):** Requests go only to `endpoint_for_mandate()` (`api.groq.com` by default, HTTPS enforced), never controlled by document text ([`endpoint_for_mandate`](src/marginalia/llm/groq.py)), and [scripts/secret_scan.py](scripts/secret_scan.py) guards staged diffs and commit history.
+5. **Staged-output canary tripwire:** [`Gateway.execute`](src/marginalia/gateway/gateway.py) scans staged payloads before tool execution. For Markdown only, the shared scanner ignores canary-like text inside a properly closed fence labeled exactly `[source | untrusted]`; text outside it, malformed or unclosed fences, ambiguous labels, and every non-Markdown payload receive full scanning. A detection returns `HALT` and enters the existing kill lifecycle ([`test_staged_canary_payload_halts_and_never_writes`](tests/test_gateway.py), [`test_gateway_allows_canary_inside_closed_untrusted_markdown_quote`](tests/test_gateway.py), [`test_gateway_markdown_tripwire_rejects_canary_outside_closed_quote`](tests/test_gateway.py)).
 
-See the 29-row enforcement scorecard mapping every claim to its source symbol and pytest proof in [SAFETY.md](SAFETY.md).
+See the enforcement scorecard mapping each claim to its source symbol and test proof in [SAFETY.md](SAFETY.md).
 
 ---
 

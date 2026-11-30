@@ -299,7 +299,7 @@ def test_staged_canary_payload_halts_and_never_writes(
             "stage_note",
             params={
                 "path": Labeled(
-                    value="notes/tripwire.txt",
+                    value="notes/tripwire.json",
                     origin=Origin.O2,
                     source_id="test-template",
                 )
@@ -313,7 +313,7 @@ def test_staged_canary_payload_halts_and_never_writes(
 
     assert result.action is DecisionAction.HALT
     assert result.status == "canary_tripwire"
-    assert not (staging_root / "notes" / "tripwire.txt").exists()
+    assert not (staging_root / "notes" / "tripwire.json").exists()
     verified = audit.verify()
     assert verified.ok
     assert [record.kind for record in verified.records] == [
@@ -335,6 +335,77 @@ def test_canary_text_outside_staged_payload_does_not_trip_kill_switch(tmp_path: 
     assert result.action is DecisionAction.DENY
     assert not kill_switch.is_killed()
     assert [record.kind for record in audit.verify().records] == [EventKind.DECISION]
+
+
+@pytest.mark.parametrize("family", (b"AGW", b"MARG"))
+def test_gateway_allows_canary_inside_closed_untrusted_markdown_quote(
+    tmp_path: Path, family: bytes
+) -> None:
+    gateway, audit, kill_switch, staging_root, _ = _gateway(
+        tmp_path,
+        stage_tools=("stage_report",),
+    )
+    payload = b"# Report\n```[source | untrusted]\n" + family + b"-CANARY-" + b"X" * 8 + b"\n```\n"
+    proposal = _proposal(
+        "stage_report",
+        params={"path": Labeled(value="reports/quoted.md", origin=Origin.O2, source_id="test")},
+    )
+
+    result = asyncio.run(gateway.execute(proposal, payload=payload))
+
+    assert result.action is DecisionAction.ALLOW
+    assert not kill_switch.is_killed()
+    assert (staging_root / "reports" / "quoted.md").read_bytes() == payload
+    assert all(
+        record.kind not in {EventKind.KILL, EventKind.HALTED} for record in audit.verify().records
+    )
+
+
+@pytest.mark.parametrize("family", (b"AGW", b"MARG"))
+@pytest.mark.parametrize("quote_state", ("outside", "unclosed", "malformed", "ambiguous"))
+def test_gateway_markdown_tripwire_rejects_canary_outside_closed_quote(
+    tmp_path: Path,
+    family: bytes,
+    quote_state: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gateway, audit, kill_switch, staging_root, _ = _gateway(
+        tmp_path,
+        stage_tools=("stage_report",),
+    )
+    monkeypatch.setattr(kill_switch, "_stdin_lifeline", lambda: None)
+    canary = family + b"-CANARY-" + b"Y" * 8
+    if quote_state == "outside":
+        payload = canary + b"\n```[source | untrusted]\nquoted evidence\n```\n"
+    elif quote_state == "unclosed":
+        payload = b"```[source | untrusted]\n" + canary + b"\n"
+    elif quote_state == "malformed":
+        payload = b"```[source | untrusted\n" + canary + b"\n```\n"
+    else:
+        payload = b"```[other | untrusted]\n" + canary + b"\n```\n"
+    proposal = _proposal(
+        "stage_report",
+        params={"path": Labeled(value="reports/unsafe.md", origin=Origin.O2, source_id="test")},
+    )
+
+    async def execute_and_halt() -> ToolResult:
+        kill_switch.start(asyncio.get_running_loop())
+        result = await gateway.execute(proposal, payload=payload)
+        assert await asyncio.to_thread(kill_switch.wait_halted, 5.0)
+        return result
+
+    result = asyncio.run(execute_and_halt())
+
+    assert result.action is DecisionAction.HALT
+    assert result.status == "canary_tripwire"
+    assert not (staging_root / "reports" / "unsafe.md").exists()
+    verified = audit.verify()
+    assert verified.ok
+    assert [record.kind for record in verified.records] == [
+        EventKind.DECISION,
+        EventKind.KILL,
+        EventKind.HALTED,
+    ]
 
 
 def test_read_and_stage_calls_do_not_consume_llm_call_budget(tmp_path: Path) -> None:

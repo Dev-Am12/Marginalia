@@ -24,3 +24,5 @@ dist/
 *.key
 .DS_Store
 Thumbs.db
+.p6-c-tmp
+.p6-a-tmp

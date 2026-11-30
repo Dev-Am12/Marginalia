@@ -17,6 +17,15 @@ from . import make_output
 _YEAR = re.compile(r"\d{4}")
 
 
+def _year_date(value: str) -> date | None:
+    if not _YEAR.fullmatch(value):
+        return None
+    try:
+        return date(int(value), 12, 31)
+    except ValueError:
+        return None
+
+
 def _depth_limit(text: str) -> tuple[int, int | None]:
     depth = maximum = 0
     in_string = escaped = False
@@ -170,14 +179,12 @@ def _record_findings(records: list[object], as_of: date) -> list[Finding]:
                     year_text = value
                 else:
                     year_text = ""
-                if _YEAR.fullmatch(year_text):
-                    parsed_date = date(int(year_text), 12, 31)
+                parsed_date = _year_date(year_text)
             elif isinstance(value, str):
                 try:
                     parsed_date = date.fromisoformat(value)
                 except ValueError:
-                    if _YEAR.fullmatch(value):
-                        parsed_date = date(int(value), 12, 31)
+                    parsed_date = _year_date(value)
             if parsed_date is None:
                 findings.append(
                     Finding(

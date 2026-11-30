@@ -128,6 +128,6 @@ def adapt_eml(data: bytes, *, source_truncated: bool = False) -> AdapterOutput:
         findings=findings,
         hidden_spans=hidden_spans,
         quarantined_spans=quarantined,
-        truncated=source_truncated,
+        truncated=source_truncated or (html_result.truncated if html_result is not None else False),
         stats={"email_attachments": attachments},
     )

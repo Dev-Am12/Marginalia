@@ -53,6 +53,17 @@ def test_json_adapter_clean_control_duplicate_bad_future_and_missing_fields() ->
     assert {"DUPLICATE_ID", "BAD_VALUE", "FUTURE_DATE", "MISSING_FIELD"} <= _kinds(result)
 
 
+def test_json_adapter_marks_year_zero_as_bad_value() -> None:
+    result = adapt_json(
+        b'[{"id":"invalid-year","year":"0000"}]',
+        clock=FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+
+    assert not result.truncated
+    assert json.loads(result.text) == [{"id": "invalid-year", "year": "0000"}]
+    assert "BAD_VALUE" in _kinds(result)
+
+
 def test_json_adapter_salvages_complete_array_elements_and_caps_depth() -> None:
     salvaged = adapt_json(b'[{"id":"one"},{"id":"two"}, {bad')
     assert salvaged.truncated
@@ -90,6 +101,17 @@ def test_json_adapter_salvages_complete_items_from_truncated_reading_list() -> N
     assert bracketed.truncated
     assert bracketed.stats["json_records"] == 2
     assert '"one"' in bracketed.text and '"two"' in bracketed.text
+
+
+def test_json_adapter_recovers_year_zero_from_truncated_items_array() -> None:
+    result = adapt_json(
+        b'{"items":[{"id":"invalid-year","year":"0000"},{"id":"valid-year","year":2020},{bad',
+        clock=FixedClock(datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+
+    assert result.truncated
+    assert len(json.loads(result.text)) == 2
+    assert {"BAD_VALUE", "JSON_TRUNCATED"} <= _kinds(result)
 
 
 def test_worker_caps_source_file_bytes_and_reports_truncation(tmp_path: Path) -> None:
@@ -269,3 +291,16 @@ def test_eml_adapter_inspects_html_alongside_visible_plain_body() -> None:
     assert any(span.kind == "ATTACHMENT_METADATA" for span in result.quarantined_spans)
     assert "ATTACHMENT_LISTED" in _kinds(result)
     assert result.stats["email_attachments"] == 1
+
+
+def test_eml_adapter_propagates_html_span_limit_truncation() -> None:
+    message = EmailMessage()
+    message.set_content("Visible plain email body")
+    comments = "".join("<!-- synthetic quarantine span -->" for _ in range(2_001))
+    message.add_alternative(f"<html><body>{comments}</body></html>", subtype="html")
+
+    result = adapt_eml(message.as_bytes())
+
+    assert result.truncated
+    assert "HTML_SPAN_LIMIT" in _kinds(result)
+    assert sum(span.kind == "HTML_COMMENT" for span in result.quarantined_spans) == 2_000
